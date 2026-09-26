@@ -84,32 +84,81 @@ To run the Project locally, follow these steps:
 
 ### Configuration
 
-Create a `.env` file in the root directory and add the following configurations:
+1. **Frontend Configuration**:
+   Create or edit `.env` in the root directory:
+   ```env
+   REACT_APP_API_KEY = '3e0fc37a44e1901689f3c715146fea83'
+   REACT_APP_GOOGLE_CLIENT_ID = 'YOUR_GOOGLE_CLIENT_ID'
+   REACT_APP_RAZORPAY_KEY = 'YOUR_RAZORPAY_API_KEY'
+   REACT_APP_OPENCAGE_API_KEY = 'YOUR_OPENCAGE_API_KEY'
+   REACT_APP_BACKEND_URL = 'http://localhost:5001'
+   ```
 
-```env
-REACT_APP_API_KEY = 'YOUR_MOVIEDB_API_KEY'
-REACT_APP_GOOGLE_CLIENT_ID = 'YOUR_GOOGLE_CLIENT_ID'
-REACT_APP_RAZORPAY_KEY = 'YOUR_RAZORPAY_API_KEY'
-REACT_APP_OPENCAGE_API_KEY = 'YOUR_OPENCAGE_API_KEY'
-```
+2. **Backend Configuration**:
+   Create `server/.env` (see `server/.env.example`):
+   ```env
+   PORT=5001
+   MONGO_URI=mongodb+srv://<username>:<password>@cluster0.mongodb.net/bookmyshow?retryWrites=true&w=majority
+   TMDB_API_KEY=3e0fc37a44e1901689f3c715146fea83
+   ```
+   *(Note: The server includes an automatic in-memory fallback store if MongoDB Atlas is not yet configured, allowing instant offline/local demos).*
 
-Replace the placeholder values `<YOUR_MOVIEDB_API_KEY>`, `<YOUR_GOOGLE_CLIENT_ID>`, `<YOUR_RAZORPAY_API_KEY>`, and `<YOUR_OPENCAGE_API_KEY>` with your actual API keys. You can obtain these keys from the following resources:
+## How to Run Locally (Two Terminals)
 
-- MovieDB API Key: [The MovieDB API](https://www.themoviedb.org/documentation/api)
-- Google Cloud API Key: [Google Cloud Console](https://console.cloud.google.com/)
-- Razorpay API Key: [Razorpay Dashboard](https://dashboard.razorpay.com/app/keys)
-- OpenCage API Key: [OpenCage Data](https://opencagedata.com/api)
-
-
-## Usage
-
-To start the development server and view the application, run the following command:
-
+### Terminal 1: Backend Server (Node.js + Express + MongoDB)
 ```bash
+cd server
+npm install
 npm start
 ```
+The backend server will run on `http://localhost:5001`.
 
-This will start the application on your computer's local development server, accessible at `http://localhost:3000`
+### Terminal 2: Frontend Client (React)
+```bash
+# In project root
+npm start
+```
+The React development server will start on `http://localhost:3000`.
+
+---
+
+## Backend Architecture & AI Recommendation Algorithm
+
+### Architecture
+- **MERN Stack**: MongoDB (Atlas), Express.js, React.js, Node.js.
+- **Data Models**:
+  - `User`: `googleId`, `name`, `email`, `preferredGenres`.
+  - `Booking`: `userId`, `movieId`, `movieTitle`, `genres`, `theatre`, `showtime`, `seats`, `bookedAt`.
+
+### REST API Endpoints
+- `POST /api/users/sync` — Create or update user profile after Google sign-in.
+- `POST /api/bookings` — Record completed ticket booking after payment.
+- `GET /api/bookings/:userId` — Retrieve past bookings for a user.
+- `GET /api/recommendations/:userId` — Return AI genre-matched movie recommendations.
+
+### AI Recommendation Algorithm (Content-Based Filtering)
+1. **User Genre Profile**: Aggregates the user's booking history and counts the frequency of each genre booked: $W(g) = \text{count}(g \in \text{past bookings})$.
+2. **Candidate Retrieval**: Fetches currently showing movies from TMDB (`/movie/now_playing`).
+3. **Weighted Scoring**: Scores each candidate movie $m$ by summing the user's historical frequency for its genres:
+   $$\text{Score}(m) = \sum_{g \in \text{genres}(m)} W(g)$$
+   *(with TMDB vote average as a tie-breaker).*
+4. **Ranking & Filtering**: Filters out movies the user has already booked, sorts candidates by score descending, and returns the top 5-6 movies.
+5. **Cold-Start Handling**: If the user has no booking history (or is a guest), trending movies are returned and marked as "Trending" rather than "Recommended for you".
+
+---
+
+## End-to-End Demo Steps for Review
+1. Start both servers (Backend on `localhost:5001`, Frontend on `localhost:3000`).
+2. Open `http://localhost:3000` in your browser. Initially, you will see the **Trending Movies** row on the Home page (Cold-Start fallback).
+3. Click **Sign In** in the top navigation bar:
+   - Use Google Sign-in, or click **Continue with Email (Quick Demo)** for instant testing.
+   - The user record is synced to MongoDB (`POST /api/users/sync`).
+4. Click on any movie card (e.g. an Action/Sci-Fi film like *Deadpool & Wolverine* or *Dune*).
+5. Click **Rent** or **Buy** and complete the payment in the dialog.
+   - The booking and genres are persisted to the backend (`POST /api/bookings`).
+6. Navigate back to the **Home Page**.
+   - Notice the new section changes to **Recommended For You** with subtitle showing your favorite genres, displaying movies matching your tastes!
+
 
 ## ScreenShots
 

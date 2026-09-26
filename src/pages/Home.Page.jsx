@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import axios from "axios";
+import { getRecommendations } from "../services/api";
 
 // HOC
 import DefaultlayoutHoc from "../layout/Default.layout";
@@ -14,6 +15,40 @@ const HomePage = () => {
   const [premierMovies, setpremierMovies] = useState([]);
   const [onlineStreamEvents, setonlineStreamEvents] = useState([]);
 
+  // AI-Powered Recommendation States
+  const [aiRecommendations, setAiRecommendations] = useState([]);
+  const [recommendationType, setRecommendationType] = useState("trending");
+  const [userTopGenres, setUserTopGenres] = useState([]);
+  const [isUserLoggedIn, setIsUserLoggedIn] = useState(false);
+
+  useEffect(() => {
+    const fetchAIRecommendations = async () => {
+      try {
+        const storedUser = localStorage.getItem("user");
+        const user = storedUser ? JSON.parse(storedUser) : null;
+        const loggedIn = !!user;
+        setIsUserLoggedIn(loggedIn);
+
+        const userId = user?.googleId || user?._id || "guest";
+        const result = await getRecommendations(userId);
+
+        if (result && result.movies && result.movies.length > 0) {
+          setAiRecommendations(result.movies);
+          setRecommendationType(
+            result.type || (loggedIn ? "recommended" : "trending")
+          );
+          if (result.userTopGenres) {
+            setUserTopGenres(result.userTopGenres);
+          }
+        }
+      } catch (err) {
+        console.error("Failed to load AI recommendations:", err);
+      }
+    };
+
+    fetchAIRecommendations();
+  }, []);
+
   useEffect(() => {
     const requestTopRatedMovies = async () => {
       const getTopRatedMovies = await axios.get("/movie/top_rated");
@@ -21,6 +56,7 @@ const HomePage = () => {
     };
     requestTopRatedMovies();
   }, []);
+
 
   useEffect(() => {
     const requestPopularMovies = async () => {
@@ -41,6 +77,33 @@ const HomePage = () => {
   return (
     <>
       <HeroCarousel />
+
+      {/* AI-Powered Recommendations Section */}
+      {aiRecommendations.length > 0 && (
+        <div className="container mx-auto px-4 md:px-12 my-8">
+          <PosterSlider
+            title={
+              recommendationType === "recommended"
+                ? "Recommended For You"
+                : "Trending Movies"
+            }
+            subtitle={
+              recommendationType === "recommended"
+                ? `AI-powered recommendations based on your favorite genres${
+                    userTopGenres.length > 0
+                      ? `: ${userTopGenres.join(", ")}`
+                      : ""
+                  }`
+                : isUserLoggedIn
+                ? "Trending right now — Book tickets to get personalized AI recommendations"
+                : "Trending right now — Sign in with Google to get personalized AI recommendations"
+            }
+            posters={aiRecommendations}
+            isDark={false}
+          />
+        </div>
+      )}
+
       <div className="container mx-auto px-4 md:px-12 my-8">
         <h1 className="text-2xl font-bold text-gray-800 sm:ml-3 my-3">
           The Best of Entertainment

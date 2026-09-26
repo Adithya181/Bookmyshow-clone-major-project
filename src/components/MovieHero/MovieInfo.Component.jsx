@@ -10,7 +10,12 @@ const MovieInfo = () => {
 
   return (
     <>
-      <PaymentModel setIsOpen={setIsOpen} isOpen={isOpen} price={price} />
+      <PaymentModel
+        setIsOpen={setIsOpen}
+        isOpen={isOpen}
+        price={price}
+        movie={movie}
+      />
       <div className="flex flex-col gap-3 px-4 my-3">
         <h1 className="text-5xl font-bold text-white font-poppins">{movie.original_title}</h1>
         <div className="text-black flex flex-col gap-2 md:px-4">
