@@ -1,7 +1,10 @@
 const mongoose = require("mongoose");
 const Booking = require("../models/Booking");
 const User = require("../models/User");
+const FoodOrder = require("../models/FoodOrder");
 const { inMemoryUsers } = require("./user.controller");
+const { inMemoryFoodOrders } = require("./food.controller");
+const { releaseSeatsFromShow } = require("./show.controller");
 
 // In-memory fallback bookings array
 const inMemoryBookings = [];
@@ -41,9 +44,14 @@ const createBooking = async (req, res) => {
       movieTitle,
       title,
       genres,
+      posterPath,
+      showId,
       theatre,
+      date,
+      time,
       showtime,
       seats,
+      totalAmount,
     } = req.body;
 
     const resolvedTitle = movieTitle || title;
@@ -57,18 +65,28 @@ const createBooking = async (req, res) => {
 
     const cleanGenres = normalizeGenresArray(genres);
     const cleanSeats = Array.isArray(seats) && seats.length > 0 ? seats : ["A1"];
-    const resolvedTheatre = theatre || "PVR Cinemas";
-    const resolvedShowtime = showtime || "07:00 PM";
+    const resolvedTheatre = theatre || "PVR Cinemas: Forum Mall";
+    const resolvedTime = time || showtime || "07:30 PM";
+    const resolvedDate = date || new Date().toISOString().split("T")[0];
+    const resolvedPoster = posterPath || "";
+    const resolvedTotal = Number(totalAmount) || 0;
+    const resolvedShowId = showId || "";
 
     if (mongoose.connection.readyState === 1) {
       const booking = await Booking.create({
         userId: String(userId),
         movieId: String(movieId),
         movieTitle: resolvedTitle,
+        posterPath: resolvedPoster,
+        showId: String(resolvedShowId),
         genres: cleanGenres,
         theatre: resolvedTheatre,
-        showtime: resolvedShowtime,
+        date: resolvedDate,
+        time: resolvedTime,
+        showtime: resolvedTime,
         seats: cleanSeats,
+        totalAmount: resolvedTotal,
+        status: "CONFIRMED",
         bookedAt: new Date(),
       });
 
@@ -105,10 +123,16 @@ const createBooking = async (req, res) => {
         userId: String(userId),
         movieId: String(movieId),
         movieTitle: resolvedTitle,
+        posterPath: resolvedPoster,
+        showId: String(resolvedShowId),
         genres: cleanGenres,
         theatre: resolvedTheatre,
-        showtime: resolvedShowtime,
+        date: resolvedDate,
+        time: resolvedTime,
+        showtime: resolvedTime,
         seats: cleanSeats,
+        totalAmount: resolvedTotal,
+        status: "CONFIRMED",
         bookedAt: new Date(),
       };
       inMemoryBookings.unshift(booking);
@@ -139,7 +163,7 @@ const createBooking = async (req, res) => {
 
 /**
  * GET /api/bookings/:userId
- * Return all past bookings for the specified user
+ * Return all past bookings for the specified user, populated with linked food orders
  */
 const getBookingsByUser = async (req, res) => {
   try {
@@ -153,7 +177,6 @@ const getBookingsByUser = async (req, res) => {
     }
 
     if (mongoose.connection.readyState === 1) {
-      // Find bookings matching this userId directly, or matching the user's googleId / _id
       const isObjectId = mongoose.isValidObjectId(userId);
       const user = await User.findOne({
         $or: [
@@ -167,21 +190,56 @@ const getBookingsByUser = async (req, res) => {
         userIdentifiers.push(String(user._id));
         userIdentifiers.push(String(user.googleId));
       }
+      if (userId.startsWith("guest") || userId === "guest" || userId === "guest_user") {
+        userIdentifiers.push("guest", "guest_user");
+      }
 
       const bookings = await Booking.find({
         userId: { $in: Array.from(new Set(userIdentifiers)) },
-      }).sort({ bookedAt: -1 });
+      })
+        .sort({ bookedAt: -1 })
+        .lean();
+
+      // Populate linked food orders for each booking
+      const bookingIds = bookings.map((b) => String(b._id));
+      const foodOrders = await FoodOrder.find({
+        bookingId: { $in: bookingIds },
+      }).lean();
+
+      const foodOrdersByBookingId = new Map();
+      foodOrders.forEach((fo) => {
+        foodOrdersByBookingId.set(String(fo.bookingId), fo);
+      });
+
+      const enrichedBookings = bookings.map((b) => ({
+        ...b,
+        foodOrder: foodOrdersByBookingId.get(String(b._id)) || null,
+      }));
 
       return res.status(200).json({
         success: true,
-        count: bookings.length,
-        bookings,
+        count: enrichedBookings.length,
+        bookings: enrichedBookings,
       });
     } else {
-      // In-memory lookup
-      const bookings = inMemoryBookings.filter(
-        (b) => String(b.userId) === String(userId)
-      );
+      const idSet = new Set([String(userId)]);
+      if (userId.startsWith("guest") || userId === "guest" || userId === "guest_user") {
+        idSet.add("guest");
+        idSet.add("guest_user");
+      }
+
+      const bookings = inMemoryBookings
+        .filter((b) => idSet.has(String(b.userId)))
+        .map((b) => {
+          const fo = (inMemoryFoodOrders || []).find(
+            (f) => String(f.bookingId) === String(b._id)
+          ) || null;
+          return {
+            ...b,
+            foodOrder: fo,
+          };
+        });
+
 
       return res.status(200).json({
         success: true,
@@ -199,8 +257,192 @@ const getBookingsByUser = async (req, res) => {
   }
 };
 
+/**
+ * PATCH /api/bookings/:bookingId/cancel
+ * or DELETE /api/bookings/:bookingId
+ * Unbook / cancel an existing booking, releasing seats back to the show.
+ */
+const cancelBooking = async (req, res) => {
+  try {
+    const { bookingId } = req.params;
+
+    if (!bookingId) {
+      return res.status(400).json({
+        success: false,
+        message: "bookingId parameter is required",
+      });
+    }
+
+    if (mongoose.connection.readyState === 1) {
+      const isObjectId = mongoose.isValidObjectId(bookingId);
+      const booking = isObjectId
+        ? await Booking.findById(bookingId)
+        : await Booking.findOne({ _id: bookingId });
+
+      if (!booking) {
+        return res.status(404).json({
+          success: false,
+          message: "Booking not found",
+        });
+      }
+
+      if (booking.status === "CANCELLED") {
+        return res.status(400).json({
+          success: false,
+          message: "This booking is already cancelled",
+          booking,
+        });
+      }
+
+      // 1. Release the booked seats on the Show
+      if (booking.showId && Array.isArray(booking.seats) && booking.seats.length > 0) {
+        await releaseSeatsFromShow(booking.showId, booking.seats);
+      }
+
+      // 2. Mark booking as CANCELLED
+      booking.status = "CANCELLED";
+      booking.cancelledAt = new Date();
+      await booking.save();
+
+      // 3. Mark linked food order as CANCELLED if any
+      try {
+        await FoodOrder.updateMany(
+          { bookingId: String(booking._id) },
+          { $set: { status: "CANCELLED" } }
+        );
+      } catch (foErr) {
+        console.warn("Food order cancellation notice:", foErr);
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: `Booking #BMS-${String(booking._id).slice(-8).toUpperCase()} cancelled successfully. Refund of ₹${booking.totalAmount} initiated.`,
+        booking,
+      });
+    } else {
+      const booking = inMemoryBookings.find(
+        (b) => String(b._id) === String(bookingId)
+      );
+
+      if (!booking) {
+        return res.status(404).json({
+          success: false,
+          message: "Booking not found (in-memory mode)",
+        });
+      }
+
+      if (booking.status === "CANCELLED") {
+        return res.status(400).json({
+          success: false,
+          message: "This booking is already cancelled",
+          booking,
+        });
+      }
+
+      // Release seats in-memory
+      if (booking.showId && Array.isArray(booking.seats)) {
+        await releaseSeatsFromShow(booking.showId, booking.seats);
+      }
+
+      booking.status = "CANCELLED";
+      booking.cancelledAt = new Date();
+
+      return res.status(200).json({
+        success: true,
+        message: `Booking cancelled successfully. Refund of ₹${booking.totalAmount || 0} initiated.`,
+        booking,
+      });
+    }
+  } catch (error) {
+    console.error("Error cancelling booking:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while cancelling booking",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * GET /api/bookings/check-active?userId=...&movieId=...
+ * Check if the user already has an active (non-cancelled) booking for this movie
+ */
+const checkActiveBooking = async (req, res) => {
+  try {
+    const { userId, movieId } = req.query;
+
+    if (!userId || !movieId) {
+      return res.status(400).json({
+        success: false,
+        message: "Both userId and movieId query parameters are required",
+      });
+    }
+
+    if (mongoose.connection.readyState === 1) {
+      const isObjectId = mongoose.isValidObjectId(userId);
+      const user = await User.findOne({
+        $or: [
+          { googleId: String(userId) },
+          ...(isObjectId ? [{ _id: userId }] : []),
+        ],
+      });
+
+      const userIdentifiers = [String(userId)];
+      if (user) {
+        userIdentifiers.push(String(user._id));
+        userIdentifiers.push(String(user.googleId));
+      }
+      if (userId.startsWith("guest") || userId === "guest" || userId === "guest_user") {
+        userIdentifiers.push("guest", "guest_user");
+      }
+
+      const activeBooking = await Booking.findOne({
+        userId: { $in: Array.from(new Set(userIdentifiers)) },
+        movieId: String(movieId),
+        status: { $ne: "CANCELLED" },
+      })
+        .sort({ bookedAt: -1 })
+        .lean();
+
+      return res.status(200).json({
+        success: true,
+        hasActiveBooking: Boolean(activeBooking),
+        booking: activeBooking || null,
+      });
+    } else {
+      const idSet = new Set([String(userId)]);
+      if (userId.startsWith("guest") || userId === "guest" || userId === "guest_user") {
+        idSet.add("guest");
+        idSet.add("guest_user");
+      }
+
+      const activeBooking = inMemoryBookings.find(
+        (b) =>
+          idSet.has(String(b.userId)) &&
+          String(b.movieId) === String(movieId) &&
+          b.status !== "CANCELLED"
+      );
+
+      return res.status(200).json({
+        success: true,
+        hasActiveBooking: Boolean(activeBooking),
+        booking: activeBooking || null,
+      });
+    }
+  } catch (error) {
+    console.error("Error checking active booking:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while checking active booking",
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   createBooking,
   getBookingsByUser,
+  cancelBooking,
+  checkActiveBooking,
   inMemoryBookings,
 };

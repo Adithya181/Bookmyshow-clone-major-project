@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import { getRecommendations } from "../services/api";
+import { getRecommendations, getCurrentUserId } from "../services/api";
 
 // HOC
 import DefaultlayoutHoc from "../layout/Default.layout";
@@ -29,13 +29,13 @@ const HomePage = () => {
         const loggedIn = !!user;
         setIsUserLoggedIn(loggedIn);
 
-        const userId = user?.googleId || user?._id || "guest";
+        const userId = getCurrentUserId();
         const result = await getRecommendations(userId);
 
         if (result && result.movies && result.movies.length > 0) {
           setAiRecommendations(result.movies);
           setRecommendationType(
-            result.type || (loggedIn ? "recommended" : "trending")
+            result.type || (result.isColdStart ? "trending" : "recommended")
           );
           if (result.userTopGenres) {
             setUserTopGenres(result.userTopGenres);
@@ -47,6 +47,15 @@ const HomePage = () => {
     };
 
     fetchAIRecommendations();
+
+    // Auto re-fetch whenever a new booking is confirmed or when user returns to tab
+    window.addEventListener("bmsBookingCreated", fetchAIRecommendations);
+    window.addEventListener("focus", fetchAIRecommendations);
+
+    return () => {
+      window.removeEventListener("bmsBookingCreated", fetchAIRecommendations);
+      window.removeEventListener("focus", fetchAIRecommendations);
+    };
   }, []);
 
   useEffect(() => {
@@ -56,7 +65,6 @@ const HomePage = () => {
     };
     requestTopRatedMovies();
   }, []);
-
 
   useEffect(() => {
     const requestPopularMovies = async () => {
@@ -81,6 +89,11 @@ const HomePage = () => {
       {/* AI-Powered Recommendations Section */}
       {aiRecommendations.length > 0 && (
         <div className="container mx-auto px-4 md:px-12 my-8">
+          <div className="flex items-center gap-2 mb-1 sm:ml-3">
+            <span className="bg-red-600 text-white text-xs font-bold px-2.5 py-0.5 rounded-full uppercase tracking-wider">
+              {recommendationType === "recommended" ? "AI Recommended" : "Trending"}
+            </span>
+          </div>
           <PosterSlider
             title={
               recommendationType === "recommended"
@@ -89,9 +102,9 @@ const HomePage = () => {
             }
             subtitle={
               recommendationType === "recommended"
-                ? `AI-powered recommendations based on your favorite genres${
+                ? `Dynamic AI recommendations based on your latest bookings${
                     userTopGenres.length > 0
-                      ? `: ${userTopGenres.join(", ")}`
+                      ? ` (${userTopGenres.join(", ")})`
                       : ""
                   }`
                 : isUserLoggedIn
@@ -111,10 +124,11 @@ const HomePage = () => {
         <EntertainmentCardSlider />
       </div>
 
+
       <div className="container mx-auto px-4 md:px-12 my-8">
         <PosterSlider
-          title="Recommended Movies"
-          subtitle="List of Recommended Movies"
+          title="Top Rated Movies"
+          subtitle="Critically acclaimed movies & all-time fan favorites"
           posters={recommendedMovies}
           isDark={false}
         />

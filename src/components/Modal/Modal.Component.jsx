@@ -186,6 +186,15 @@ const CustomModal = () => {
                       </div>
                     )}
                     <button
+                      onClick={() => {
+                        closeModal();
+                        navigate("/my-bookings");
+                      }}
+                      className="w-full bg-gray-900 hover:bg-black text-white font-medium py-2 px-4 rounded-full transition-colors mb-2 flex items-center justify-center gap-2 text-sm"
+                    >
+                      <span>🎟️</span> View My Bookings
+                    </button>
+                    <button
                       onClick={handleSignOut}
                       className="w-full bg-red-600 hover:bg-red-700 text-white font-medium py-2 px-4 rounded-full transition-colors mb-2"
                     >

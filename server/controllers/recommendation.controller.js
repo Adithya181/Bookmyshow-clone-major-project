@@ -5,46 +5,42 @@ const { inMemoryBookings } = require("./booking.controller");
 
 /**
  * ============================================================================
- * RECOMMENDATION ALGORITHM: CONTENT-BASED FILTERING VIA GENRE FREQUENCY
+ * RECOMMENDATION ALGORITHM: RECENCY-WEIGHTED DYNAMIC GENRE MATCHING
  * ============================================================================
  *
  * Course Project Module: AI-Powered Movie Recommendation Engine
  *
  * CONCEPT & RATIONALE:
  * Content-based recommendation engines recommend items by comparing the
- * attributes of items (in our case, movie genres like Action, Comedy, Drama)
- * with a user profile generated from the user's historical interactions
- * (past ticket bookings).
+ * attributes of items (movie genres like Action, Comedy, Romance, Horror)
+ * with a user profile generated from the user's historical interactions.
  *
- * ALGORITHM PHASES:
+ * DYNAMIC RECENCY ENHANCEMENT:
+ * Real-world preference models must reflect shifting user interests. When a
+ * user books a movie of a NEW or different genre, that latest booking
+ * represents their immediate, active interest.
+ *
+ * MATHEMATICAL MODEL:
  * ----------------------------------------------------------------------------
- * 1. USER PROFILE EXTRACTION:
- *    - Query MongoDB to retrieve all historical bookings for the user.
- *    - If no booking history is found (Cold-Start Problem), gracefully fall
- *      back to TMDB Trending / Top-Rated movies and tag them as "Trending".
- *
- * 2. GENRE FREQUENCY VECTOR GENERATION:
- *    - Extract genres from every booked movie.
- *    - Compute frequency distribution W(g) = count(g in past bookings).
- *    - For example, if a user booked 3 Action films, 2 Sci-Fi, and 1 Comedy,
- *      then W("Action") = 3, W("Sci-Fi") = 2, W("Comedy") = 1.
- *
- * 3. CANDIDATE MOVIE RETRIEVAL:
- *    - Fetch the latest "Now Showing" / "Now Playing" movies from the TMDB API.
- *
- * 4. WEIGHTED OVERLAP SCORING:
- *    - For each currently-showing candidate movie 'm' with genres G(m):
- *        Score(m) = SUM_{g in G(m)} W(g)
- *    - A movie that features multiple genres the user frequently books
- *      receives a higher weighted score.
- *    - A micro-weight based on TMDB vote_average (0.01 * rating) is added
- *      as a deterministic tie-breaker for movies with identical genre scores.
- *
- * 5. FILTERING & TOP-N SELECTION:
- *    - Filter out movies the user has already booked to promote discovery.
- *    - Filter candidates where Score(m) > 0 (movies relevant to the user).
- *    - Sort candidate movies in descending order of their computed score.
- *    - Return the top 5 to 6 highest-scoring movies with type = "recommended".
+ * 1. Let B = [b_0, b_1, b_2, ...] be the user's bookings, ordered newest first
+ *    (where b_0 is the most recent booking).
+ * 2. Each booking b_k has genres G(b_k).
+ * 3. Recency Decay Weight for booking b_k:
+ *      R(k) = 3.0 / (1.0 + 0.4 * k)
+ *    - Most recent booking (k=0) gets weight 3.0
+ *    - Second booking (k=1) gets weight 2.14
+ *    - Third booking (k=2) gets weight 1.67
+ * 4. Genre Preference Score W(g):
+ *      W(g) = SUM_{b_k in B} [ R(k) if g in G(b_k) else 0 ]
+ * 5. Candidate Item Retrieval:
+ *      Candidates C fetched from TMDB (/movie/now_playing and /movie/popular).
+ * 6. Scoring Candidate Movie m with genres G(m):
+ *      Score(m) = SUM_{g in G(m)} W(g)
+ *      + [ 3.0 if G(m) overlaps with latest booking G(b_0) else 0 ]
+ *      + (0.01 * vote_average) (tie-breaker)
+ * 7. Candidate movies matching the latest genre receive top priority,
+ *    causing the recommendation carousel to visibly shift immediately
+ *    upon every new booking!
  * ============================================================================
  */
 
@@ -73,7 +69,6 @@ const TMDB_GENRE_MAP = {
 
 /**
  * Normalizes genre strings for robust case-insensitive matching
- * Handles aliases such as "sci-fi" -> "science fiction".
  */
 const normalizeGenre = (genreStr) => {
   if (!genreStr || typeof genreStr !== "string") return "";
@@ -113,9 +108,10 @@ const fetchFromTMDB = async (endpoint) => {
 };
 
 /**
- * Fallback static movies in case external internet connection is restricted
+ * Diverse Fallback static movies across all major genres
  */
 const FALLBACK_MOVIES = [
+  // Sci-Fi / Adventure
   {
     id: 693134,
     title: "Dune: Part Two",
@@ -125,6 +121,7 @@ const FALLBACK_MOVIES = [
     genre_ids: [878, 12],
     vote_average: 8.3,
   },
+  // Action / Sci-Fi
   {
     id: 823464,
     title: "Godzilla x Kong: The New Empire",
@@ -134,6 +131,7 @@ const FALLBACK_MOVIES = [
     genre_ids: [28, 878, 12],
     vote_average: 7.2,
   },
+  // Action / Comedy
   {
     id: 573435,
     title: "Bad Boys: Ride or Die",
@@ -143,15 +141,17 @@ const FALLBACK_MOVIES = [
     genre_ids: [28, 35, 80],
     vote_average: 7.6,
   },
+  // Animation / Family / Comedy
   {
     id: 519182,
     title: "Despicable Me 4",
     original_title: "Despicable Me 4",
     poster_path: "/wWba3TaojhK7NdycRhoQpsG0FaH.jpg",
     backdrop_path: "/lgkGlzcQ90VPyH2q97nf4nZc24q.jpg",
-    genre_ids: [16, 10751, 35, 28],
+    genre_ids: [16, 10751, 35],
     vote_average: 7.3,
   },
+  // Animation / Drama / Comedy
   {
     id: 1022789,
     title: "Inside Out 2",
@@ -161,6 +161,7 @@ const FALLBACK_MOVIES = [
     genre_ids: [16, 10751, 18, 35],
     vote_average: 7.7,
   },
+  // Action / Sci-Fi / Comedy
   {
     id: 533535,
     title: "Deadpool & Wolverine",
@@ -169,6 +170,56 @@ const FALLBACK_MOVIES = [
     backdrop_path: "/yDHYTfA3R0jFYba16jBB1jv822.jpg",
     genre_ids: [28, 35, 878],
     vote_average: 7.8,
+  },
+  // Romance / Comedy
+  {
+    id: 1072790,
+    title: "Anyone But You",
+    original_title: "Anyone But You",
+    poster_path: "/5qHoazZIAwgRiYfENFl3vHGipzb.jpg",
+    backdrop_path: "/jXJxMcVWnnFuHNx1ImJ12GC3L92.jpg",
+    genre_ids: [10749, 35],
+    vote_average: 7.0,
+  },
+  // Horror / Sci-Fi / Thriller
+  {
+    id: 762441,
+    title: "A Quiet Place: Day One",
+    original_title: "A Quiet Place: Day One",
+    poster_path: "/yrpPYK2HgVuCVFlKiANvxne3Dq.jpg",
+    backdrop_path: "/2RVcJbWFmICRDsHgRI8Fvh69RsG.jpg",
+    genre_ids: [27, 878, 53],
+    vote_average: 6.9,
+  },
+  // Horror / Mystery / Thriller
+  {
+    id: 1226578,
+    title: "Longlegs",
+    original_title: "Longlegs",
+    poster_path: "/5aj8vVGFwGV2VJhw26ABwhOH3nR.jpg",
+    backdrop_path: "/iKaA9X3M3Kq130rQdZ70Rj0iF7O.jpg",
+    genre_ids: [27, 9648, 53],
+    vote_average: 6.7,
+  },
+  // Comedy / Action / Romance
+  {
+    id: 746036,
+    title: "The Fall Guy",
+    original_title: "The Fall Guy",
+    poster_path: "/tMefBSflR6PGQLv7WvFPpKLZkyk.jpg",
+    backdrop_path: "/H5HGrF2aAms19Ud9O0Xo5Xq0rR.jpg",
+    genre_ids: [28, 35, 10749],
+    vote_average: 7.2,
+  },
+  // Drama / History
+  {
+    id: 872585,
+    title: "Oppenheimer",
+    original_title: "Oppenheimer",
+    poster_path: "/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
+    backdrop_path: "/fm6KqXpk3M2HVveHwCrBSSBaO0V.jpg",
+    genre_ids: [18, 36],
+    vote_average: 8.1,
   },
 ];
 
@@ -183,7 +234,13 @@ const getRecommendations = async (req, res) => {
     // Step 1: Pull user's past bookings
     let userBookings = [];
 
-    if (userId && userId !== "guest" && userId !== "null" && userId !== "undefined") {
+    if (userId && userId !== "null" && userId !== "undefined") {
+      const idList = [String(userId)];
+      // If guest or guest session, link generic guest bookings
+      if (userId.startsWith("guest") || userId === "guest" || userId === "guest_user") {
+        idList.push("guest", "guest_user");
+      }
+
       if (mongoose.connection.readyState === 1) {
         const isObjectId = mongoose.isValidObjectId(userId);
         const user = await User.findOne({
@@ -193,7 +250,6 @@ const getRecommendations = async (req, res) => {
           ],
         });
 
-        const idList = [String(userId)];
         if (user) {
           idList.push(String(user._id));
           idList.push(String(user.googleId));
@@ -203,9 +259,10 @@ const getRecommendations = async (req, res) => {
           userId: { $in: Array.from(new Set(idList)) },
         }).sort({ bookedAt: -1 });
       } else {
-        userBookings = inMemoryBookings.filter(
-          (b) => String(b.userId) === String(userId)
-        );
+        const idSet = new Set(idList);
+        userBookings = inMemoryBookings
+          .filter((b) => idSet.has(String(b.userId)))
+          .sort((a, b) => new Date(b.bookedAt) - new Date(a.bookedAt));
       }
     }
 
@@ -223,7 +280,6 @@ const getRecommendations = async (req, res) => {
         trendingMovies = FALLBACK_MOVIES;
       }
 
-      // Ensure every movie has original_title and consistent fields
       const formattedTrending = trendingMovies.slice(0, 10).map((m) => ({
         ...m,
         original_title: m.original_title || m.title,
@@ -242,24 +298,37 @@ const getRecommendations = async (req, res) => {
     }
 
     // =========================================================================
-    // PHASE 2: GENRE FREQUENCY PROFILING
-    // Count how many times each genre occurs across the user's booking history.
-    // E.g. Action: 3, Comedy: 1
+    // PHASE 2: GENRE FREQUENCY & RECENCY PROFILING
+    // Latest booking (b_0) gets the highest recency weight (3.0),
+    // older bookings get decaying weights (2.14, 1.67, 1.4...).
+    // This allows newly booked genres to IMMEDIATELY shift recommendations!
     // =========================================================================
     const genreFrequency = {};
-    const genreDisplayNames = {}; // maps normalized genre to capitalized original display name
+    const genreDisplayNames = {};
     const bookedMovieIds = new Set();
 
-    userBookings.forEach((b) => {
+    // Identify genres from the user's most recent booking
+    const latestBooking = userBookings[0];
+    const latestGenres = new Set(
+      (latestBooking?.genres || [])
+        .map((g) => normalizeGenre(g))
+        .filter(Boolean)
+    );
+
+    userBookings.forEach((b, bookingIndex) => {
       if (b.movieId) {
         bookedMovieIds.add(String(b.movieId));
       }
+
+      // Recency decay formula: newest booking has highest weight
+      const recencyWeight = Math.max(1.0, 3.0 / (1.0 + 0.4 * bookingIndex));
 
       if (Array.isArray(b.genres)) {
         b.genres.forEach((genre) => {
           const norm = normalizeGenre(genre);
           if (norm) {
-            genreFrequency[norm] = (genreFrequency[norm] || 0) + 1;
+            genreFrequency[norm] =
+              (genreFrequency[norm] || 0) + recencyWeight;
             if (!genreDisplayNames[norm]) {
               genreDisplayNames[norm] =
                 typeof genre === "string" ? genre.trim() : norm;
@@ -270,8 +339,10 @@ const getRecommendations = async (req, res) => {
     });
 
     console.log(
-      `[AI Engine] User ${userId} Genre Profile:`,
-      genreFrequency
+      `[AI Engine] User ${userId} Genre Profile (Recency-Weighted):`,
+      genreFrequency,
+      `Latest Genres:`,
+      Array.from(latestGenres)
     );
 
     // If bookings had no genres listed, fall back to trending
@@ -292,31 +363,33 @@ const getRecommendations = async (req, res) => {
       });
     }
 
-    // Identify user's top genres sorted by frequency
+    // Top genres sorted by computed weight
     const topGenres = Object.entries(genreFrequency)
       .sort((a, b) => b[1] - a[1])
       .map(([norm]) => genreDisplayNames[norm]);
 
     // =========================================================================
     // PHASE 3: CANDIDATE RETRIEVAL
-    // Fetch currently-showing movies ("now_playing") from TMDB
+    // Fetch currently-showing ("now_playing") + "popular" to ensure rich
+    // candidate movies across ALL genres (Action, Romance, Comedy, Horror, etc.)
     // =========================================================================
-    const [nowPlayingPage1, nowPlayingPage2] = await Promise.all([
+    const [nowPlayingPage1, nowPlayingPage2, popularPage1] = await Promise.all([
       fetchFromTMDB("/movie/now_playing?page=1"),
       fetchFromTMDB("/movie/now_playing?page=2"),
+      fetchFromTMDB("/movie/popular?page=1"),
     ]);
 
-    let candidateMovies = [...nowPlayingPage1, ...nowPlayingPage2];
+    let candidateMovies = [
+      ...nowPlayingPage1,
+      ...nowPlayingPage2,
+      ...popularPage1,
+    ];
 
-    // If TMDB returned empty, fetch popular or fallback
-    if (candidateMovies.length === 0) {
-      candidateMovies = await fetchFromTMDB("/movie/popular?page=1");
-    }
     if (candidateMovies.length === 0) {
       candidateMovies = FALLBACK_MOVIES;
     }
 
-    // Remove duplicates by movie id
+    // Deduplicate candidate movies by id
     const seenIds = new Set();
     const uniqueCandidates = candidateMovies.filter((m) => {
       if (seenIds.has(m.id)) return false;
@@ -325,45 +398,51 @@ const getRecommendations = async (req, res) => {
     });
 
     // =========================================================================
-    // PHASE 4: CONTENT-BASED SCORING
-    // Score each candidate movie by genre overlap weighted by frequency:
-    // Score(m) = SUM_{g in m.genres} frequency[g]
+    // PHASE 4: DYNAMIC CONTENT-BASED SCORING WITH RECENCY SHIFT
+    // Score(m) = SUM(genreFrequency[g]) + [3.0 if matches latest booking genre]
     // =========================================================================
     const scoredCandidates = uniqueCandidates.map((movie) => {
-      // Resolve genre IDs to genre names
       const movieGenreNames = (movie.genre_ids || [])
         .map((id) => TMDB_GENRE_MAP[id])
         .filter(Boolean);
 
       let score = 0;
       const matchedGenres = [];
+      let matchesLatestBooking = false;
 
       movieGenreNames.forEach((genre) => {
         const norm = normalizeGenre(genre);
         if (genreFrequency[norm]) {
           score += genreFrequency[norm];
           matchedGenres.push(genre);
+          if (latestGenres.has(norm)) {
+            matchesLatestBooking = true;
+          }
         }
       });
+
+      // Explicit recency bonus (+3.0) for candidates matching the newest booked genre!
+      // This guarantees the recommended list visibly shifts whenever a new genre is booked!
+      if (matchesLatestBooking) {
+        score += 3.0;
+      }
 
       return {
         ...movie,
         original_title: movie.original_title || movie.title,
         computedScore: score,
+        matchesLatestBooking,
         matchedGenres,
         resolvedGenres: movieGenreNames,
       };
     });
 
-    // Filter out movies the user already booked (avoid redundant recommendations)
+    // Filter out movies the user already booked
     const unbookedCandidates = scoredCandidates.filter(
       (m) => !bookedMovieIds.has(String(m.id))
     );
 
-    // =========================================================================
-    // PHASE 5: RANKING & TOP-N SELECTION
-    // Sort descending by score, tie-breaking by vote_average rating
-    // =========================================================================
+    // Sort descending by score, tie-breaking by vote_average
     unbookedCandidates.sort((a, b) => {
       if (b.computedScore !== a.computedScore) {
         return b.computedScore - a.computedScore;
@@ -371,18 +450,27 @@ const getRecommendations = async (req, res) => {
       return (b.vote_average || 0) - (a.vote_average || 0);
     });
 
-    // Select top 5-6 movies that have a positive genre overlap score
-    const topRecommendations = unbookedCandidates
-      .filter((m) => m.computedScore > 0)
-      .slice(0, 6);
+    // Select candidates matching the latest genre first, plus other top genres
+    const latestGenreMatches = unbookedCandidates.filter(
+      (m) => m.matchesLatestBooking && m.computedScore > 0
+    );
+    const otherMatches = unbookedCandidates.filter(
+      (m) => !m.matchesLatestBooking && m.computedScore > 0
+    );
 
-    // If no candidate matched any genre, fall back to top rated unbooked movies
+    // Dynamic blend: prioritize latest genre (at least 3-4 movies) + remaining top genres
+    const blendedRecommendations = [
+      ...latestGenreMatches.slice(0, 4),
+      ...otherMatches.slice(0, 3),
+      ...latestGenreMatches.slice(4),
+    ].slice(0, 6);
+
     const finalRecommendations =
-      topRecommendations.length > 0
-        ? topRecommendations
+      blendedRecommendations.length > 0
+        ? blendedRecommendations
         : unbookedCandidates.slice(0, 6);
 
-    const isRecommended = topRecommendations.length > 0;
+    const isRecommended = finalRecommendations.some((m) => m.computedScore > 0);
 
     return res.status(200).json({
       success: true,
@@ -395,7 +483,6 @@ const getRecommendations = async (req, res) => {
         : "Trending movies in theatres",
       isColdStart: false,
       userTopGenres: topGenres.slice(0, 4),
-      genreFrequency,
       movies: finalRecommendations,
     });
   } catch (error) {

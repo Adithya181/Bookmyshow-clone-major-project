@@ -34,19 +34,30 @@ const MovieHero = () => {
               </h4>
             </div>
           </div>
-          <div className="flex items-center gap-3 md:px-4 md:w-screen text-xl px-4">
+          <div className="flex flex-col gap-2 md:px-4 md:w-screen px-4">
             <button
-              onClick={rentMoive}
-              className="bg-red-500 w-full py-3 text-white font-semibold rounded-lg px-4"
+              onClick={() => {
+                const el = document.getElementById("showtimes-section");
+                if (el) el.scrollIntoView({ behavior: "smooth" });
+              }}
+              className="bg-red-600 w-full py-3 text-white font-bold rounded-lg shadow-md hover:bg-red-700 transition-colors"
             >
-              Rent ₹ 149
+              Book Tickets
             </button>
-            <button
-              onClick={buyMoive}
-              className="bg-red-600 w-full py-3 text-white font-semibold rounded-lg"
-            >
-              Buy ₹ 599
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={rentMoive}
+                className="bg-red-500 w-full py-2.5 text-white font-semibold rounded-lg px-4 text-sm"
+              >
+                Rent ₹ 149
+              </button>
+              <button
+                onClick={buyMoive}
+                className="bg-gray-800 w-full py-2.5 text-white font-semibold rounded-lg text-sm"
+              >
+                Buy ₹ 599
+              </button>
+            </div>
           </div>
         </div>
 

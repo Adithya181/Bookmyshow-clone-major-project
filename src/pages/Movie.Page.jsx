@@ -8,6 +8,7 @@ import { FaCcVisa, FaCcApplePay } from "react-icons/fa";
 import PosterSlider from "../components/PosterSlider/PosterSlider.Component";
 import MovieHero from "../components/MovieHero/MovieHero.Component";
 import Cast from "../components/Cast/Cast.Component";
+import Showtimes from "../components/Showtimes/Showtimes.Component";
 import Loader from "../components/Loader/Loader";
 import Footer from "../components/Footer/Footer.Component";
 
@@ -156,7 +157,9 @@ const MoviePage = () => {
       ) : (
         <>
           <MovieHero />
-          <div className="my-12 container px-4 lg:ml-20 lg:w-2/1">
+          <div className="my-8 container px-4 lg:ml-20 lg:w-2/1">
+            <Showtimes movieId={id} movieTitle={movie.original_title || movie.title} />
+
             <div className="flex flex-col items-start gap-3">
               <h1 className="text-gray-800 font-bold text-2xl">
                 About the movie

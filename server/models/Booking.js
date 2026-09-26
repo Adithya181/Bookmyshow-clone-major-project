@@ -19,17 +19,46 @@ const bookingSchema = new mongoose.Schema(
       type: [String],
       default: [],
     },
+    posterPath: {
+      type: String,
+      default: "",
+    },
+    showId: {
+      type: String,
+      default: "",
+    },
     theatre: {
       type: String,
-      default: "PVR Cinemas",
+      default: "PVR Cinemas: Forum Mall",
+    },
+    date: {
+      type: String,
+      default: "",
+    },
+    time: {
+      type: String,
+      default: "",
     },
     showtime: {
       type: String,
-      default: "07:00 PM",
+      default: "07:30 PM",
     },
     seats: {
       type: [String],
       default: ["A1"],
+    },
+    totalAmount: {
+      type: Number,
+      default: 0,
+    },
+    status: {
+      type: String,
+      enum: ["CONFIRMED", "CANCELLED"],
+      default: "CONFIRMED",
+    },
+    cancelledAt: {
+      type: Date,
+      default: null,
     },
     bookedAt: {
       type: Date,

@@ -11,16 +11,26 @@ const MovieProvider = ({ children }) => {
   });
   const [isOpen, setIsOpen] = useState(false);
   const [price, setPrice] = useState(0);
+  const [selectedShow, setSelectedShow] = useState(null);
 
   const rentMoive = () => {
+    setSelectedShow(null);
     setIsOpen(true);
     setPrice(149);
   };
 
   const buyMoive = () => {
+    setSelectedShow(null);
     setIsOpen(true);
     setPrice(599);
   };
+
+  const openShowBooking = (show) => {
+    setSelectedShow(show);
+    setPrice(show?.price || 250);
+    setIsOpen(true);
+  };
+
   return (
     <MovieContext.Provider
       value={{
@@ -32,6 +42,9 @@ const MovieProvider = ({ children }) => {
         setPrice,
         rentMoive,
         buyMoive,
+        selectedShow,
+        setSelectedShow,
+        openShowBooking,
       }}
     >
       {children}

@@ -7,6 +7,8 @@ const connectDB = require("./config/db");
 const userRoutes = require("./routes/user.routes");
 const bookingRoutes = require("./routes/booking.routes");
 const recommendationRoutes = require("./routes/recommendation.routes");
+const foodRoutes = require("./routes/food.routes");
+const showRoutes = require("./routes/show.routes");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -32,6 +34,10 @@ app.use(express.urlencoded({ extended: true }));
 app.use("/api/users", userRoutes);
 app.use("/api/bookings", bookingRoutes);
 app.use("/api/recommendations", recommendationRoutes);
+app.use("/api/food", foodRoutes);
+app.use("/api/shows", showRoutes);
+
+
 
 // Health check endpoint
 app.get("/api/health", (req, res) => {
