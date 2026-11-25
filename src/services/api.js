@@ -68,14 +68,33 @@ export const createBooking = async (bookingData) => {
       throw new Error(`Booking creation failed: ${response.statusText}`);
     }
 
+    const result = await response.json();
+    const savedBooking = result?.booking || bookingData;
+
+    // Persist to local device storage so data is NEVER lost even on logout
+    if (typeof window !== "undefined" && savedBooking) {
+      try {
+        const stored = JSON.parse(
+          localStorage.getItem("bms_device_bookings") || "[]"
+        );
+        const filtered = stored.filter(
+          (b) => String(b._id) !== String(savedBooking._id)
+        );
+        filtered.unshift(savedBooking);
+        localStorage.setItem("bms_device_bookings", JSON.stringify(filtered));
+      } catch (storageErr) {
+        console.warn("Could not save device booking:", storageErr);
+      }
+    }
+
     // Dispatch global event so Home page instantly knows to refresh recommendations
     if (typeof window !== "undefined") {
       window.dispatchEvent(
-        new CustomEvent("bmsBookingCreated", { detail: bookingData })
+        new CustomEvent("bmsBookingCreated", { detail: savedBooking })
       );
     }
 
-    return await response.json();
+    return result;
   } catch (error) {
     console.error("[API] createBooking error:", error);
     throw error;
@@ -84,22 +103,67 @@ export const createBooking = async (bookingData) => {
 
 /**
  * Get past bookings for a specific user
+ * Automatically merges backend account bookings with device bookings so logging out
+ * or switching accounts NEVER wipes your booking history!
  * @param {string} userId - Google ID or MongoDB ID
  */
 export const getUserBookings = async (userId) => {
   const resolvedId = userId || getCurrentUserId();
+
+  let localDeviceBookings = [];
+  let deviceBookingIds = [];
+  if (typeof window !== "undefined") {
+    try {
+      localDeviceBookings = JSON.parse(
+        localStorage.getItem("bms_device_bookings") || "[]"
+      );
+      deviceBookingIds = localDeviceBookings
+        .map((b) => String(b._id))
+        .filter(Boolean);
+    } catch (e) {
+      console.warn("Error reading local device bookings:", e);
+    }
+  }
+
   try {
+    const queryParams = new URLSearchParams({
+      t: Date.now(),
+      ...(deviceBookingIds.length > 0 ? { deviceIds: deviceBookingIds.join(",") } : {}),
+    });
+
     const response = await fetch(
-      `${BACKEND_URL}/api/bookings/${encodeURIComponent(resolvedId)}?t=${Date.now()}`,
+      `${BACKEND_URL}/api/bookings/${encodeURIComponent(resolvedId)}?${queryParams.toString()}`,
       { cache: "no-store" }
     );
     if (!response.ok) {
       throw new Error(`Fetch bookings failed: ${response.statusText}`);
     }
-    return await response.json();
+    const data = await response.json();
+    const backendBookings = Array.isArray(data.bookings) ? data.bookings : [];
+
+    // Merge backend bookings with local device bookings to guarantee persistence across logouts
+    const backendMap = new Map(backendBookings.map((b) => [String(b._id), b]));
+    const merged = [...backendBookings];
+    for (const lb of localDeviceBookings) {
+      if (!backendMap.has(String(lb._id))) {
+        merged.push(lb);
+      }
+    }
+    merged.sort((a, b) => new Date(b.bookedAt || 0) - new Date(a.bookedAt || 0));
+
+    return {
+      success: true,
+      count: merged.length,
+      bookings: merged,
+    };
   } catch (error) {
     console.error("[API] getUserBookings error:", error);
-    return { success: false, bookings: [] };
+    // Graceful offline/fallback: return local device bookings if available
+    return {
+      success: true,
+      count: localDeviceBookings.length,
+      bookings: localDeviceBookings,
+    };
   }
 };
 
@@ -318,6 +382,25 @@ export const cancelBooking = async (bookingId) => {
       throw new Error(errData.message || `Cancellation failed: ${response.statusText}`);
     }
 
+    const result = await response.json();
+
+    // Update local device storage status as well
+    if (typeof window !== "undefined") {
+      try {
+        const stored = JSON.parse(
+          localStorage.getItem("bms_device_bookings") || "[]"
+        );
+        const updated = stored.map((b) =>
+          String(b._id) === String(bookingId)
+            ? { ...b, status: "CANCELLED", cancelledAt: new Date() }
+            : b
+        );
+        localStorage.setItem("bms_device_bookings", JSON.stringify(updated));
+      } catch (storageErr) {
+        console.warn("Could not update device booking status:", storageErr);
+      }
+    }
+
     // Dispatch global event so other pages/components know a booking was cancelled
     if (typeof window !== "undefined") {
       window.dispatchEvent(
@@ -325,7 +408,7 @@ export const cancelBooking = async (bookingId) => {
       );
     }
 
-    return await response.json();
+    return result;
   } catch (error) {
     console.error("[API] cancelBooking error:", error);
     throw error;
@@ -334,6 +417,7 @@ export const cancelBooking = async (bookingId) => {
 
 /**
  * Check if the user already has an active confirmed booking for this movie
+ * Checks backend and local device bookings so disclaimer is preserved across logouts
  * @param {string} userId
  * @param {string} movieId
  */
@@ -346,14 +430,62 @@ export const checkActiveBooking = async (userId, movieId) => {
       )}&movieId=${encodeURIComponent(movieId)}&t=${Date.now()}`,
       { cache: "no-store" }
     );
-    if (!response.ok) {
-      return { success: false, hasActiveBooking: false, booking: null };
+
+    let activeBooking = null;
+    if (response.ok) {
+      const data = await response.json();
+      if (data && data.hasActiveBooking && data.booking) {
+        activeBooking = data.booking;
+      }
     }
-    return await response.json();
+
+    // Also check local device bookings in case user logged out or session switched
+    if (!activeBooking && typeof window !== "undefined") {
+      try {
+        const deviceBookings = JSON.parse(
+          localStorage.getItem("bms_device_bookings") || "[]"
+        );
+        const found = deviceBookings.find(
+          (b) =>
+            String(b.movieId) === String(movieId) &&
+            b.status !== "CANCELLED"
+        );
+        if (found) {
+          activeBooking = found;
+        }
+      } catch (e) {}
+    }
+
+    return {
+      success: true,
+      hasActiveBooking: Boolean(activeBooking),
+      booking: activeBooking || null,
+    };
   } catch (error) {
     console.error("[API] checkActiveBooking error:", error);
-    return { success: false, hasActiveBooking: false, booking: null };
+    // Fallback to checking local device bookings
+    let fallbackBooking = null;
+    if (typeof window !== "undefined") {
+      try {
+        const deviceBookings = JSON.parse(
+          localStorage.getItem("bms_device_bookings") || "[]"
+        );
+        fallbackBooking =
+          deviceBookings.find(
+            (b) =>
+              String(b.movieId) === String(movieId) &&
+              b.status !== "CANCELLED"
+          ) || null;
+      } catch (e) {}
+    }
+    return {
+      success: true,
+      hasActiveBooking: Boolean(fallbackBooking),
+      booking: fallbackBooking,
+    };
   }
 };
+
+
 
 

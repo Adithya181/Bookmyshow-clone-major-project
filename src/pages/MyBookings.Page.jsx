@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useMemo, useCallback } from "react";
 import { Link } from "react-router-dom";
 import DefaultlayoutHoc from "../layout/Default.layout";
-import { getUserBookings, getCurrentUserId } from "../services/api";
+import { getUserBookings, cancelBooking, getCurrentUserId } from "../services/api";
 import {
   FaTicketAlt,
   FaMapMarkerAlt,
@@ -9,24 +9,30 @@ import {
   FaClock,
   FaUtensils,
   FaCheckCircle,
+  FaTimesCircle,
   FaFilm,
   FaArrowLeft,
+  FaExclamationTriangle,
+  FaUndoAlt,
+  FaQrcode,
 } from "react-icons/fa";
 
 const MyBookingsPage = () => {
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [filterStatus, setFilterStatus] = useState("all"); // "all" | "active" | "cancelled"
+  const [cancellingBooking, setCancellingBooking] = useState(null);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const [feedback, setFeedback] = useState(null);
 
   const userId = getCurrentUserId();
 
-  useEffect(() => {
-    let isMounted = true;
+  // Load user bookings
+  const loadBookings = useCallback(() => {
     setLoading(true);
-
     getUserBookings(userId)
       .then((res) => {
-        if (!isMounted) return;
         if (res && res.bookings) {
           setBookings(res.bookings);
         } else {
@@ -35,16 +41,83 @@ const MyBookingsPage = () => {
       })
       .catch((err) => {
         console.error("Failed to load user bookings:", err);
-        if (isMounted) setError("Could not load your bookings. Please try again.");
+        setError("Could not load your bookings. Please try again.");
       })
       .finally(() => {
-        if (isMounted) setLoading(false);
+        setLoading(false);
+      });
+  }, [userId]);
+
+  useEffect(() => {
+    loadBookings();
+
+    // Listen for global booking created/cancelled events
+    const handleUpdate = () => loadBookings();
+    window.addEventListener("bmsBookingCreated", handleUpdate);
+    window.addEventListener("bmsBookingCancelled", handleUpdate);
+    return () => {
+      window.removeEventListener("bmsBookingCreated", handleUpdate);
+      window.removeEventListener("bmsBookingCancelled", handleUpdate);
+    };
+  }, [loadBookings]);
+
+  // Execute unbooking / cancellation
+  const handleConfirmCancel = async () => {
+    if (!cancellingBooking) return;
+
+    try {
+      setIsCancelling(true);
+      const res = await cancelBooking(cancellingBooking._id);
+
+      // Update local state
+      setBookings((prev) =>
+        prev.map((b) =>
+          b._id === cancellingBooking._id
+            ? { ...b, status: "CANCELLED", cancelledAt: new Date() }
+            : b
+        )
+      );
+
+      setFeedback({
+        type: "success",
+        message:
+          res?.message ||
+          `Booking cancelled! Seats ${cancellingBooking.seats?.join(
+            ", "
+          )} released and ₹${cancellingBooking.totalAmount} refund initiated.`,
       });
 
-    return () => {
-      isMounted = false;
-    };
-  }, [userId]);
+      setCancellingBooking(null);
+    } catch (err) {
+      console.error("Cancellation error:", err);
+      setFeedback({
+        type: "error",
+        message: err.message || "Failed to cancel booking. Please try again.",
+      });
+    } finally {
+      setIsCancelling(false);
+    }
+  };
+
+  // Filtered bookings based on active status filter
+  const filteredBookings = useMemo(() => {
+    if (filterStatus === "active") {
+      return bookings.filter((b) => b.status !== "CANCELLED");
+    }
+    if (filterStatus === "cancelled") {
+      return bookings.filter((b) => b.status === "CANCELLED");
+    }
+    return bookings;
+  }, [bookings, filterStatus]);
+
+  const activeCount = useMemo(
+    () => bookings.filter((b) => b.status !== "CANCELLED").length,
+    [bookings]
+  );
+  const cancelledCount = useMemo(
+    () => bookings.filter((b) => b.status === "CANCELLED").length,
+    [bookings]
+  );
 
   return (
     <div className="min-h-screen bg-gray-100 py-8 px-4 sm:px-6 lg:px-8">
@@ -62,12 +135,34 @@ const MyBookingsPage = () => {
           </span>
         </div>
 
+        {/* Feedback Alert Toast */}
+        {feedback && (
+          <div
+            className={`p-4 mb-6 rounded-xl flex items-center justify-between shadow-sm ${
+              feedback.type === "success"
+                ? "bg-green-50 border border-green-200 text-green-800"
+                : "bg-red-50 border border-red-200 text-red-800"
+            }`}
+          >
+            <div className="flex items-center gap-2.5 text-xs font-semibold">
+              <span>{feedback.type === "success" ? "✓" : "⚠️"}</span>
+              <span>{feedback.message}</span>
+            </div>
+            <button
+              onClick={() => setFeedback(null)}
+              className="text-xs font-bold opacity-70 hover:opacity-100"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {/* Page Header */}
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6 mb-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-red-100 text-red-600 flex items-center justify-center font-bold">
+                <div className="w-10 h-10 rounded-xl bg-red-100 text-red-600 flex items-center justify-center font-bold shadow-2xs">
                   <FaTicketAlt className="w-5 h-5" />
                 </div>
                 <div>
@@ -75,15 +170,61 @@ const MyBookingsPage = () => {
                     My Bookings &amp; Tickets
                   </h1>
                   <p className="text-xs text-gray-500 mt-0.5">
-                    View your booked movie tickets, reserved seats, and pre-ordered snacks
+                    Manage your movie tickets, reserved seats, snacks &amp; cancellation options
                   </p>
+                  <div className="mt-2">
+                    {localStorage.getItem("user") ? (
+                      <span className="inline-flex items-center gap-1.5 bg-green-50 text-green-700 border border-green-200 text-[11px] font-semibold px-2.5 py-0.5 rounded-full">
+                        <span className="w-1.5 h-1.5 rounded-full bg-green-500"></span>
+                        Account: {JSON.parse(localStorage.getItem("user")).email || JSON.parse(localStorage.getItem("user")).name}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-semibold px-2.5 py-0.5 rounded-full">
+                        <span className="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
+                        Device Bookings preserved • Sign in to sync across devices
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {!loading && (
-              <div className="bg-red-50 text-red-700 px-3 py-1.5 rounded-full text-xs font-bold border border-red-200">
-                {bookings.length} {bookings.length === 1 ? "Booking" : "Bookings"}
+            {/* Filter Tabs */}
+            {!loading && bookings.length > 0 && (
+              <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setFilterStatus("all")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    filterStatus === "all"
+                      ? "bg-white text-gray-900 shadow-xs"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  All ({bookings.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterStatus("active")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    filterStatus === "active"
+                      ? "bg-green-600 text-white shadow-xs"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  Active ({activeCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterStatus("cancelled")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    filterStatus === "cancelled"
+                      ? "bg-gray-800 text-white shadow-xs"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  Cancelled ({cancelledCount})
+                </button>
               </div>
             )}
           </div>
@@ -116,7 +257,7 @@ const MyBookingsPage = () => {
           <div className="bg-red-50 border border-red-200 rounded-2xl p-6 text-center text-red-700">
             <p className="font-semibold">{error}</p>
             <button
-              onClick={() => window.location.reload()}
+              onClick={loadBookings}
               className="mt-3 px-4 py-2 bg-red-600 text-white rounded-lg text-xs font-bold hover:bg-red-700"
             >
               Retry
@@ -133,8 +274,8 @@ const MyBookingsPage = () => {
             <h2 className="text-xl font-bold text-gray-800">
               No Bookings Found
             </h2>
-            <p className="text-sm text-gray-500 max-w-md mx-auto mt-2 mb-6">
-              Looks like you haven't booked any movies yet! Browse our collection of latest blockbusters and reserve your tickets now.
+            <p className="text-sm text-gray-500 max-w-md mx-auto mt-2 mb-6 leading-relaxed">
+              Looks like you haven't booked any movies yet! Browse our collection of blockbusters and reserve your seats with ease.
             </p>
             <Link
               to="/"
@@ -145,10 +286,24 @@ const MyBookingsPage = () => {
           </div>
         )}
 
+        {/* Filter Empty State */}
+        {!loading && !error && bookings.length > 0 && filteredBookings.length === 0 && (
+          <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center text-gray-500">
+            <p className="text-sm">No {filterStatus} bookings to display.</p>
+            <button
+              onClick={() => setFilterStatus("all")}
+              className="mt-2 text-xs font-bold text-red-600 hover:underline"
+            >
+              View All Bookings
+            </button>
+          </div>
+        )}
+
         {/* Bookings List */}
-        {!loading && !error && bookings.length > 0 && (
+        {!loading && !error && filteredBookings.length > 0 && (
           <div className="space-y-6">
-            {bookings.map((booking) => {
+            {filteredBookings.map((booking) => {
+              const isCancelled = booking.status === "CANCELLED";
               const bookingIdFormatted = (
                 booking._id || "CONFIRMED"
               ).slice(-8).toUpperCase();
@@ -180,10 +335,18 @@ const MyBookingsPage = () => {
               return (
                 <div
                   key={booking._id}
-                  className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden hover:shadow-md transition-shadow"
+                  className={`bg-white rounded-2xl shadow-sm border overflow-hidden transition-all ${
+                    isCancelled
+                      ? "border-gray-300 opacity-75"
+                      : "border-gray-200 hover:shadow-md"
+                  }`}
                 >
                   {/* Booking Card Header */}
-                  <div className="bg-gray-50/80 px-6 py-3 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    className={`px-6 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${
+                      isCancelled ? "bg-gray-100/80 border-gray-200" : "bg-gray-50/80 border-gray-200"
+                    }`}
+                  >
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-mono font-bold text-gray-700">
                         BOOKING ID: #BMS-{bookingIdFormatted}
@@ -193,10 +356,21 @@ const MyBookingsPage = () => {
                         {bookedDateStr}
                       </span>
                     </div>
-                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                      <FaCheckCircle className="w-3 h-3 text-emerald-600" />
-                      Confirmed
-                    </span>
+
+                    {/* Status Badge */}
+                    {isCancelled ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-700 bg-gray-200 border border-gray-300 px-2.5 py-0.5 rounded-full">
+                        <FaTimesCircle className="w-3 h-3 text-red-500" />
+                        Cancelled &amp; Refunded
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                          <FaCheckCircle className="w-3 h-3 text-emerald-600" />
+                          Confirmed M-Ticket
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Booking Card Body */}
@@ -214,9 +388,11 @@ const MyBookingsPage = () => {
                       {/* Middle: Movie & Show Details */}
                       <div className="md:col-span-5 flex flex-col justify-between">
                         <div>
-                          <h2 className="text-xl font-bold text-gray-900 leading-tight">
-                            {booking.movieTitle}
-                          </h2>
+                          <div className="flex items-start justify-between gap-2">
+                            <h2 className="text-xl font-bold text-gray-900 leading-tight">
+                              {booking.movieTitle}
+                            </h2>
+                          </div>
 
                           {/* Genres */}
                           {booking.genres && booking.genres.length > 0 && (
@@ -242,10 +418,10 @@ const MyBookingsPage = () => {
                             </div>
                             <div className="flex items-center gap-2">
                               <FaCalendarAlt className="w-3.5 h-3.5 text-red-500 flex-shrink-0" />
-                              <span>{booking.date || "Scheduled Date"}</span>
+                              <span className="font-medium text-gray-800">{booking.date || "Scheduled Date"}</span>
                               <span className="text-gray-400">•</span>
                               <FaClock className="w-3.5 h-3.5 text-red-500 flex-shrink-0" />
-                              <span>{booking.time || booking.showtime || "07:30 PM"}</span>
+                              <span className="font-medium text-gray-800">{booking.time || booking.showtime || "07:30 PM"}</span>
                             </div>
                           </div>
                         </div>
@@ -259,7 +435,11 @@ const MyBookingsPage = () => {
                             {(booking.seats || ["A1"]).map((seat, sIdx) => (
                               <span
                                 key={sIdx}
-                                className="bg-red-600 text-white font-mono font-bold text-xs px-2.5 py-1 rounded shadow-2xs"
+                                className={`font-mono font-bold text-xs px-2.5 py-1 rounded shadow-2xs ${
+                                  isCancelled
+                                    ? "bg-gray-200 text-gray-500 line-through"
+                                    : "bg-red-600 text-white"
+                                }`}
                               >
                                 {seat}
                               </span>
@@ -284,7 +464,9 @@ const MyBookingsPage = () => {
                               {foodItems.map((fItem, fIdx) => (
                                 <div
                                   key={fIdx}
-                                  className="flex items-center justify-between text-xs text-gray-700"
+                                  className={`flex items-center justify-between text-xs ${
+                                    isCancelled ? "text-gray-400 line-through" : "text-gray-700"
+                                  }`}
                                 >
                                   <span className="truncate pr-2">
                                     {fItem.name}{" "}
@@ -303,7 +485,7 @@ const MyBookingsPage = () => {
                               </div>
                             </div>
                           ) : (
-                            <div className="py-3 text-center">
+                            <div className="py-2.5 text-center">
                               <p className="text-[11px] text-gray-400 italic">
                                 No snacks pre-booked for this ticket.
                               </p>
@@ -311,26 +493,155 @@ const MyBookingsPage = () => {
                           )}
                         </div>
 
-                        {/* Grand Total Bar */}
-                        <div className="pt-3 mt-3 border-t border-gray-200 flex items-center justify-between">
-                          <div>
-                            <span className="text-[10px] text-gray-500 block uppercase font-semibold">
-                              Total Paid
-                            </span>
-                            <span className="text-lg font-extrabold text-gray-900">
-                              ₹ {booking.totalAmount || (foodSubtotal + 250)}
+                        {/* Grand Total & Unbook Action */}
+                        <div className="pt-3 mt-3 border-t border-gray-200 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <span className="text-[10px] text-gray-500 block uppercase font-semibold">
+                                Total Paid
+                              </span>
+                              <span
+                                className={`text-lg font-extrabold ${
+                                  isCancelled ? "text-gray-400 line-through" : "text-gray-900"
+                                }`}
+                              >
+                                ₹ {booking.totalAmount || (foodSubtotal + 250)}
+                              </span>
+                            </div>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-1 rounded ${
+                                isCancelled
+                                  ? "bg-gray-200 text-gray-600"
+                                  : "bg-green-100 text-green-800"
+                              }`}
+                            >
+                              {isCancelled ? "100% Refunded" : "Paid via Razorpay"}
                             </span>
                           </div>
-                          <span className="text-[10px] bg-green-100 text-green-800 font-bold px-2 py-1 rounded">
-                            Paid via Razorpay
-                          </span>
+
+                          {/* Cancellation Button / Status */}
+                          <div>
+                            {!isCancelled ? (
+                              <button
+                                type="button"
+                                onClick={() => setCancellingBooking(booking)}
+                                className="w-full bg-white hover:bg-red-50 text-red-600 hover:text-red-700 border border-red-300 hover:border-red-500 text-xs font-bold py-2 px-3 rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-2xs"
+                              >
+                                <FaUndoAlt className="w-3 h-3" /> Unbook / Cancel Tickets
+                              </button>
+                            ) : (
+                              <div className="bg-gray-100 text-gray-600 text-center py-1.5 rounded-lg text-xs font-medium border border-gray-200">
+                                Refund Credited to Source
+                              </div>
+                            )}
+                          </div>
                         </div>
+                      </div>
+                    </div>
+
+                    {/* Authentic BMS Barcode & Entry Footer */}
+                    <div className="mt-5 pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-3 text-xs text-gray-400">
+                      <div className="flex items-center gap-2">
+                        <FaQrcode className="text-gray-400 w-4 h-4" />
+                        <span className="font-mono text-[10px] tracking-widest text-gray-400">
+                          ||| | ||||| || |||| ||| ||||| ||| ||||
+                        </span>
+                        <span className="font-mono text-[10px] text-gray-500 uppercase">
+                          BMS-ENTRY-{bookingIdFormatted}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-gray-500">
+                        {isCancelled ? (
+                          <span className="text-red-500 font-semibold">
+                            Seats released back to theater inventory
+                          </span>
+                        ) : (
+                          <span>
+                            Free cancellation available up to 2 hours before show
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* ========================================================= */}
+        {/* CANCELLATION CONFIRMATION MODAL                           */}
+        {/* ========================================================= */}
+        {cancellingBooking && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-200 animate-in fade-in zoom-in-95 duration-200">
+              <div className="w-12 h-12 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto mb-3">
+                <FaExclamationTriangle className="w-6 h-6" />
+              </div>
+
+              <h3 className="text-xl font-bold text-gray-900 text-center">
+                Unbook / Cancel Tickets?
+              </h3>
+              <p className="text-xs text-gray-500 text-center mt-1">
+                Are you sure you want to cancel this booking?
+              </p>
+
+              {/* Booking Summary Box */}
+              <div className="bg-gray-50 border rounded-xl p-3.5 my-4 text-xs text-gray-700 space-y-1.5">
+                <div className="flex justify-between font-bold text-gray-900">
+                  <span>Movie:</span>
+                  <span>{cancellingBooking.movieTitle}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Theatre:</span>
+                  <span className="truncate max-w-[200px]">{cancellingBooking.theatre}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Showtime:</span>
+                  <span>
+                    {cancellingBooking.date} • {cancellingBooking.time || cancellingBooking.showtime}
+                  </span>
+                </div>
+                <div className="flex justify-between font-semibold text-red-600">
+                  <span>Seats Released:</span>
+                  <span>{(cancellingBooking.seats || []).join(", ")}</span>
+                </div>
+                <div className="flex justify-between font-bold text-green-700 pt-1.5 border-t border-dashed">
+                  <span>100% Refund Amount:</span>
+                  <span>₹ {cancellingBooking.totalAmount}</span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-gray-500 text-center mb-5 leading-normal">
+                Your seats will be released immediately and made available for other users to book. The refund will be credited back to your original payment method.
+              </p>
+
+              {/* Action Buttons */}
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  disabled={isCancelling}
+                  onClick={() => setCancellingBooking(null)}
+                  className="flex-1 py-2.5 px-4 text-xs font-bold text-gray-700 border border-gray-300 rounded-xl hover:bg-gray-100 transition-colors cursor-pointer"
+                >
+                  Keep Booking
+                </button>
+                <button
+                  type="button"
+                  disabled={isCancelling}
+                  onClick={handleConfirmCancel}
+                  className="flex-1 py-2.5 px-4 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl transition-colors shadow-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {isCancelling ? (
+                    <span>Cancelling...</span>
+                  ) : (
+                    <>
+                      <FaUndoAlt className="w-3 h-3" /> Yes, Unbook Tickets
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

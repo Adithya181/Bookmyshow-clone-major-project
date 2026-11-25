@@ -5,9 +5,7 @@ const FoodOrder = require("../models/FoodOrder");
 const { inMemoryUsers } = require("./user.controller");
 const { inMemoryFoodOrders } = require("./food.controller");
 const { releaseSeatsFromShow } = require("./show.controller");
-
-// In-memory fallback bookings array
-const inMemoryBookings = [];
+const localStore = require("../data/localStore");
 
 /**
  * Helper to normalize genres into an array of strings
@@ -117,7 +115,7 @@ const createBooking = async (req, res) => {
         booking,
       });
     } else {
-      // In-memory fallback
+      // In-memory fallback persisted to disk
       const booking = {
         _id: `booking_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         userId: String(userId),
@@ -135,19 +133,20 @@ const createBooking = async (req, res) => {
         status: "CONFIRMED",
         bookedAt: new Date(),
       };
-      inMemoryBookings.unshift(booking);
+      localStore.addBooking(booking);
 
       // Update in-memory user preferred genres
-      const user = inMemoryUsers.get(String(userId));
+      const user = localStore.getUserRecord(String(userId));
       if (user && cleanGenres.length > 0) {
         user.preferredGenres = Array.from(
           new Set([...(user.preferredGenres || []), ...cleanGenres])
         );
+        localStore.save();
       }
 
       return res.status(201).json({
         success: true,
-        message: "Booking saved (in-memory mode)",
+        message: "Booking saved successfully (persisted to disk)",
         booking,
       });
     }
@@ -168,6 +167,7 @@ const createBooking = async (req, res) => {
 const getBookingsByUser = async (req, res) => {
   try {
     const { userId } = req.params;
+    const { deviceIds } = req.query;
 
     if (!userId) {
       return res.status(400).json({
@@ -175,6 +175,13 @@ const getBookingsByUser = async (req, res) => {
         message: "userId parameter is required",
       });
     }
+
+    const deviceIdList = deviceIds
+      ? deviceIds
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
 
     if (mongoose.connection.readyState === 1) {
       const isObjectId = mongoose.isValidObjectId(userId);
@@ -194,9 +201,14 @@ const getBookingsByUser = async (req, res) => {
         userIdentifiers.push("guest", "guest_user");
       }
 
-      const bookings = await Booking.find({
-        userId: { $in: Array.from(new Set(userIdentifiers)) },
-      })
+      const orConditions = [
+        { userId: { $in: Array.from(new Set(userIdentifiers)) } },
+      ];
+      if (deviceIdList.length > 0) {
+        orConditions.push({ _id: { $in: deviceIdList } });
+      }
+
+      const bookings = await Booking.find({ $or: orConditions })
         .sort({ bookedAt: -1 })
         .lean();
 
@@ -228,10 +240,19 @@ const getBookingsByUser = async (req, res) => {
         idSet.add("guest_user");
       }
 
-      const bookings = inMemoryBookings
-        .filter((b) => idSet.has(String(b.userId)))
+      const user = localStore.getUserRecord(userId);
+      if (user) {
+        if (user.googleId) idSet.add(String(user.googleId));
+        if (user._id) idSet.add(String(user._id));
+        if (user.email) idSet.add(String(user.email));
+      }
+
+      const deviceSet = new Set(deviceIdList);
+
+      const bookings = localStore.bookings
+        .filter((b) => idSet.has(String(b.userId)) || deviceSet.has(String(b._id)))
         .map((b) => {
-          const fo = (inMemoryFoodOrders || []).find(
+          const fo = (localStore.foodOrders || []).find(
             (f) => String(f.bookingId) === String(b._id)
           ) || null;
           return {
@@ -239,7 +260,6 @@ const getBookingsByUser = async (req, res) => {
             foodOrder: fo,
           };
         });
-
 
       return res.status(200).json({
         success: true,
@@ -320,14 +340,12 @@ const cancelBooking = async (req, res) => {
         booking,
       });
     } else {
-      const booking = inMemoryBookings.find(
-        (b) => String(b._id) === String(bookingId)
-      );
+      const booking = localStore.findBookingById(bookingId);
 
       if (!booking) {
         return res.status(404).json({
           success: false,
-          message: "Booking not found (in-memory mode)",
+          message: "Booking not found",
         });
       }
 
@@ -339,18 +357,20 @@ const cancelBooking = async (req, res) => {
         });
       }
 
-      // Release seats in-memory
+      // Release seats in-memory and on disk
       if (booking.showId && Array.isArray(booking.seats)) {
         await releaseSeatsFromShow(booking.showId, booking.seats);
       }
 
-      booking.status = "CANCELLED";
-      booking.cancelledAt = new Date();
+      localStore.updateBooking(bookingId, {
+        status: "CANCELLED",
+        cancelledAt: new Date(),
+      });
 
       return res.status(200).json({
         success: true,
         message: `Booking cancelled successfully. Refund of ₹${booking.totalAmount || 0} initiated.`,
-        booking,
+        booking: localStore.findBookingById(bookingId),
       });
     }
   } catch (error) {
@@ -415,8 +435,14 @@ const checkActiveBooking = async (req, res) => {
         idSet.add("guest");
         idSet.add("guest_user");
       }
+      const user = localStore.getUserRecord(userId);
+      if (user) {
+        if (user.googleId) idSet.add(String(user.googleId));
+        if (user._id) idSet.add(String(user._id));
+        if (user.email) idSet.add(String(user.email));
+      }
 
-      const activeBooking = inMemoryBookings.find(
+      const activeBooking = localStore.bookings.find(
         (b) =>
           idSet.has(String(b.userId)) &&
           String(b.movieId) === String(movieId) &&
@@ -444,5 +470,4 @@ module.exports = {
   getBookingsByUser,
   cancelBooking,
   checkActiveBooking,
-  inMemoryBookings,
 };

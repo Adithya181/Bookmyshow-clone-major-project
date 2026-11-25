@@ -1,8 +1,12 @@
 const mongoose = require("mongoose");
 const Show = require("../models/Show");
+const localStore = require("../data/localStore");
 
-// In-memory fallback shows array
-let inMemoryShows = [];
+const slugify = (str) =>
+  String(str || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 
 // Realistic Theatres
 // 6 Realistic Multiplex Theatres with Diverse Formats and Timings
@@ -49,8 +53,15 @@ const THEATRES_CATALOG = [
   },
 ];
 
+const formatLocalDate = (dateObj) => {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
 /**
- * Helper to generate the next N days formatted as YYYY-MM-DD
+ * Helper to generate the next N days formatted as YYYY-MM-DD (local time)
  */
 const getNextNDays = (n = 7) => {
   const dates = [];
@@ -58,31 +69,82 @@ const getNextNDays = (n = 7) => {
   for (let i = 0; i < n; i++) {
     const d = new Date(today);
     d.setDate(today.getDate() + i);
-    dates.push(d.toISOString().split("T")[0]);
+    dates.push(formatLocalDate(d));
   }
   return dates;
 };
 
 /**
- * Helper to generate realistic shows for a movie across 6 theatres
+ * Ensures upcoming shows exist for the next 7 days for a movie.
+ * Preserves any existing booked seats, and adds shows for missing upcoming days.
+ */
+const ensureUpcomingShowsForMovie = (movieId, movieTitle = "Movie") => {
+  const currentDates = getNextNDays(7);
+  const currentDatesSet = new Set(currentDates);
+
+  const existingShows = localStore.shows.filter((s) => String(s.movieId) === String(movieId));
+  const existingShowsMap = new Map(existingShows.map((s) => [String(s._id), s]));
+
+  const newShowsToAdd = [];
+
+  currentDates.forEach((dateStr) => {
+    THEATRES_CATALOG.forEach((theatreConfig) => {
+      theatreConfig.screens.forEach((screenConfig) => {
+        screenConfig.times.forEach((timeStr) => {
+          const showId = `show_${movieId}_${slugify(theatreConfig.theatre)}_${dateStr}_${slugify(timeStr)}_${slugify(screenConfig.screen)}`;
+
+          if (!existingShowsMap.has(showId)) {
+            const newShow = {
+              _id: showId,
+              movieId: String(movieId),
+              movieTitle: movieTitle || "Movie",
+              theatre: theatreConfig.theatre,
+              date: dateStr,
+              time: timeStr,
+              screen: screenConfig.screen,
+              price: screenConfig.price,
+              totalSeats: 60,
+              bookedSeats: [],
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            };
+            newShowsToAdd.push(newShow);
+            existingShowsMap.set(showId, newShow);
+          }
+        });
+      });
+    });
+  });
+
+  if (newShowsToAdd.length > 0) {
+    localStore.shows.push(...newShowsToAdd);
+    localStore.save();
+  }
+
+  // Return upcoming shows sorted by date and time
+  const activeShows = localStore.shows
+    .filter((s) => String(s.movieId) === String(movieId) && currentDatesSet.has(s.date))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+
+  return activeShows;
+};
+
+/**
+ * Helper to generate realistic shows for a movie across 6 theatres.
+ * All shows start with bookedSeats: [] (NO pre-booked dummy seats like C4, C5).
  */
 const generateShowsForMovie = (movieId, movieTitle = "Movie") => {
   const dates = getNextNDays(7);
   const shows = [];
 
-  dates.forEach((dateStr, dIndex) => {
-    THEATRES_CATALOG.forEach((theatreConfig, tIndex) => {
-      theatreConfig.screens.forEach((screenConfig, sIndex) => {
-        screenConfig.times.forEach((timeStr, timeIdx) => {
-          // Realistic initial booked seats on some shows
-          const initialBooked =
-            (dIndex + tIndex + sIndex + timeIdx) % 3 === 0
-              ? ["C4", "C5", "E8"]
-              : (dIndex + tIndex + timeIdx) % 2 === 0
-              ? ["D6", "D7"]
-              : [];
+  dates.forEach((dateStr) => {
+    THEATRES_CATALOG.forEach((theatreConfig) => {
+      theatreConfig.screens.forEach((screenConfig) => {
+        screenConfig.times.forEach((timeStr) => {
+          const showId = `show_${movieId}_${slugify(theatreConfig.theatre)}_${dateStr}_${slugify(timeStr)}_${slugify(screenConfig.screen)}`;
 
           shows.push({
+            _id: showId,
             movieId: String(movieId),
             movieTitle: movieTitle || "Movie",
             theatre: theatreConfig.theatre,
@@ -91,7 +153,7 @@ const generateShowsForMovie = (movieId, movieTitle = "Movie") => {
             screen: screenConfig.screen,
             price: screenConfig.price,
             totalSeats: 60,
-            bookedSeats: initialBooked,
+            bookedSeats: [],
           });
         });
       });
@@ -129,23 +191,24 @@ const seedShows = async (req, res) => {
 
     if (mongoose.connection.readyState === 1) {
       await Show.deleteMany({});
-      const inserted = await Show.insertMany(allGeneratedShows);
+      const forMongo = allGeneratedShows.map(({ _id, ...rest }) => rest);
+      const inserted = await Show.insertMany(forMongo);
       return res.status(200).json({
         success: true,
         message: `Successfully seeded ${inserted.length} shows into MongoDB`,
         count: inserted.length,
       });
     } else {
-      inMemoryShows = allGeneratedShows.map((s, idx) => ({
-        _id: `show_${Date.now()}_${idx}`,
+      localStore.shows = allGeneratedShows.map((s) => ({
         ...s,
         createdAt: new Date(),
         updatedAt: new Date(),
       }));
+      localStore.save();
       return res.status(200).json({
         success: true,
-        message: `Seeded ${inMemoryShows.length} shows (in-memory mode)`,
-        count: inMemoryShows.length,
+        message: `Seeded ${localStore.shows.length} shows (saved persistently to disk)`,
+        count: localStore.shows.length,
       });
     }
   } catch (error) {
@@ -176,18 +239,49 @@ const getShowsByMovie = async (req, res) => {
     }
 
     if (mongoose.connection.readyState === 1) {
-      let shows = await Show.find({ movieId: String(movieId) }).sort({
+      const currentDates = getNextNDays(7);
+      let shows = await Show.find({
+        movieId: String(movieId),
+        date: { $in: currentDates },
+      }).sort({
         date: 1,
         time: 1,
       });
 
-      // Auto-generate if no shows exist for this movie
-      if (shows.length === 0) {
-        const generated = generateShowsForMovie(movieId, movieTitle);
-        shows = await Show.insertMany(generated);
-        console.log(
-          `[Shows Engine] Auto-generated ${shows.length} shows for movie ${movieId}`
-        );
+      // Auto-generate if any date in the 7-day window is missing
+      const existingDates = new Set(shows.map((s) => s.date));
+      const missingDates = currentDates.filter((d) => !existingDates.has(d));
+
+      if (missingDates.length > 0) {
+        const generated = [];
+        missingDates.forEach((dateStr) => {
+          THEATRES_CATALOG.forEach((theatreConfig) => {
+            theatreConfig.screens.forEach((screenConfig) => {
+              screenConfig.times.forEach((timeStr) => {
+                generated.push({
+                  movieId: String(movieId),
+                  movieTitle: movieTitle || "Movie",
+                  theatre: theatreConfig.theatre,
+                  date: dateStr,
+                  time: timeStr,
+                  screen: screenConfig.screen,
+                  price: screenConfig.price,
+                  totalSeats: 60,
+                  bookedSeats: [],
+                });
+              });
+            });
+          });
+        });
+
+        await Show.insertMany(generated);
+        shows = await Show.find({
+          movieId: String(movieId),
+          date: { $in: currentDates },
+        }).sort({
+          date: 1,
+          time: 1,
+        });
       }
 
       return res.status(200).json({
@@ -196,25 +290,12 @@ const getShowsByMovie = async (req, res) => {
         shows,
       });
     } else {
-      let shows = inMemoryShows.filter((s) => String(s.movieId) === String(movieId));
-
-      if (shows.length === 0) {
-        const generated = generateShowsForMovie(movieId, movieTitle).map(
-          (s, idx) => ({
-            _id: `show_${Date.now()}_${idx}`,
-            ...s,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          })
-        );
-        inMemoryShows.push(...generated);
-        shows = generated;
-      }
+      const activeShows = ensureUpcomingShowsForMovie(movieId, movieTitle);
 
       return res.status(200).json({
         success: true,
-        count: shows.length,
-        shows,
+        count: activeShows.length,
+        shows: activeShows,
       });
     }
   } catch (error) {
@@ -257,11 +338,11 @@ const getShowDetails = async (req, res) => {
 
       return res.status(200).json({ success: true, show });
     } else {
-      const show = inMemoryShows.find((s) => String(s._id) === String(showId));
+      const show = localStore.getShowById(showId);
       if (!show) {
         return res.status(404).json({
           success: false,
-          message: "Show not found (in-memory mode)",
+          message: "Show not found",
         });
       }
       return res.status(200).json({ success: true, show });
@@ -323,7 +404,7 @@ const bookShowSeats = async (req, res) => {
         show,
       });
     } else {
-      const show = inMemoryShows.find((s) => String(s._id) === String(showId));
+      const show = localStore.getShowById(showId);
       if (!show) {
         return res.status(404).json({
           success: false,
@@ -331,7 +412,7 @@ const bookShowSeats = async (req, res) => {
         });
       }
 
-      const alreadyBooked = seats.filter((s) => show.bookedSeats.includes(s));
+      const alreadyBooked = seats.filter((s) => (show.bookedSeats || []).includes(s));
       if (alreadyBooked.length > 0) {
         return res.status(409).json({
           success: false,
@@ -339,11 +420,13 @@ const bookShowSeats = async (req, res) => {
         });
       }
 
+      show.bookedSeats = show.bookedSeats || [];
       show.bookedSeats.push(...seats);
+      localStore.save();
 
       return res.status(200).json({
         success: true,
-        message: "Seats booked successfully (in-memory mode)",
+        message: "Seats booked successfully (persisted to disk)",
         show,
       });
     }
@@ -373,11 +456,12 @@ const releaseSeatsFromShow = async (showId, seatsToRelease) => {
       );
       return updated;
     } else {
-      const show = inMemoryShows.find((s) => String(s._id) === String(showId));
+      const show = localStore.getShowById(showId);
       if (show) {
         show.bookedSeats = (show.bookedSeats || []).filter(
           (s) => !seatsToRelease.includes(s)
         );
+        localStore.save();
         return show;
       }
       return null;

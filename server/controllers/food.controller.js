@@ -118,6 +118,8 @@ const SAMPLE_FOOD_ITEMS = [
   },
 ];
 
+const localStore = require("../data/localStore");
+
 // In-memory fallback stores for offline/local resilience
 let inMemoryFoodItems = SAMPLE_FOOD_ITEMS.map((item, index) => ({
   _id: `food_${index + 1}`,
@@ -126,7 +128,7 @@ let inMemoryFoodItems = SAMPLE_FOOD_ITEMS.map((item, index) => ({
   updatedAt: new Date(),
 }));
 
-const inMemoryFoodOrders = [];
+const inMemoryFoodOrders = localStore.foodOrders;
 
 /**
  * POST /api/food/seed
@@ -253,10 +255,11 @@ const createFoodOrder = async (req, res) => {
         createdAt: new Date(),
       };
       inMemoryFoodOrders.unshift(foodOrder);
+      localStore.save();
 
       return res.status(201).json({
         success: true,
-        message: "Food order saved (in-memory mode)",
+        message: "Food order saved (persisted to disk)",
         foodOrder,
       });
     }

@@ -1,8 +1,9 @@
 const mongoose = require("mongoose");
 const User = require("../models/User");
+const localStore = require("../data/localStore");
 
 // In-memory fallback cache in case MongoDB is offline during initial demo setup
-const inMemoryUsers = new Map();
+const inMemoryUsers = localStore.users;
 
 /**
  * POST /api/users/sync
@@ -46,14 +47,23 @@ const syncUser = async (req, res) => {
         });
       }
 
+      // Also persist to localStore as backup
+      localStore.saveUserRecord({
+        _id: String(user._id),
+        googleId: String(user.googleId),
+        name: user.name,
+        email: user.email,
+        preferredGenres: user.preferredGenres,
+      });
+
       return res.status(200).json({
         success: true,
         message: "User profile synced successfully with MongoDB",
         user,
       });
     } else {
-      // In-memory fallback
-      let user = inMemoryUsers.get(googleId);
+      // In-memory fallback persisted to disk
+      let user = localStore.getUserRecord(googleId);
       if (user) {
         user.name = userName;
         user.email = email;
@@ -72,12 +82,12 @@ const syncUser = async (req, res) => {
           createdAt: new Date(),
           updatedAt: new Date(),
         };
-        inMemoryUsers.set(googleId, user);
       }
+      localStore.saveUserRecord(user);
 
       return res.status(200).json({
         success: true,
-        message: "User synced (in-memory mode)",
+        message: "User synced (saved to disk)",
         user,
       });
     }
@@ -113,7 +123,7 @@ const getUser = async (req, res) => {
       }
       return res.status(200).json({ success: true, user });
     } else {
-      const user = inMemoryUsers.get(identifier);
+      const user = localStore.getUserRecord(identifier);
       if (!user) {
         return res.status(404).json({ success: false, message: "User not found" });
       }

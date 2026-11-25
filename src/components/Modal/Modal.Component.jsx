@@ -216,7 +216,6 @@ const CustomModal = () => {
                     {/* Continue with Google */}
                     <button
                       onClick={() => {
-                        localStorage.clear();
                         googleLogin();
                         closeModal();
                       }}

@@ -9,6 +9,7 @@ import {
   getCurrentUserId,
   getShowDetails,
   bookShowSeats,
+  checkActiveBooking,
 } from "../../services/api";
 
 // Fallback initial food items for instant rendering
@@ -153,7 +154,7 @@ const PaymentModel = ({ setIsOpen, isOpen, price, movie, selectedShow: propShow 
 
   // Show & Seat Selection State
   const [currentShow, setCurrentShow] = useState(propShow || null);
-  const [selectedSeats, setSelectedSeats] = useState(["C4", "C5"]);
+  const [selectedSeats, setSelectedSeats] = useState([]);
 
   // Food Items State
   const [foodItems, setFoodItems] = useState(DEFAULT_FOOD_ITEMS);
@@ -162,6 +163,24 @@ const PaymentModel = ({ setIsOpen, isOpen, price, movie, selectedShow: propShow 
 
   // Confirmed Order State for Combined Receipt
   const [receiptData, setReceiptData] = useState(null);
+
+  // Existing active booking disclaimer state
+  const [existingBooking, setExistingBooking] = useState(null);
+
+  useEffect(() => {
+    if (isOpen && movie?.id) {
+      const userId = getCurrentUserId();
+      checkActiveBooking(userId, movie.id)
+        .then((res) => {
+          if (res && res.hasActiveBooking && res.booking) {
+            setExistingBooking(res.booking);
+          } else {
+            setExistingBooking(null);
+          }
+        })
+        .catch((err) => console.warn("Check active booking notice in modal:", err));
+    }
+  }, [isOpen, movie?.id]);
 
   // Sync propShow and fetch freshest bookedSeats
   useEffect(() => {
@@ -184,16 +203,10 @@ const PaymentModel = ({ setIsOpen, isOpen, price, movie, selectedShow: propShow 
     return new Set(currentShow?.bookedSeats || []);
   }, [currentShow?.bookedSeats]);
 
-  // Initialize selected seats without conflicting with booked seats
+  // Keep selected seats valid against real-time booked seats
   useEffect(() => {
     if (isOpen) {
-      setSelectedSeats((prev) => {
-        const clean = prev.filter((s) => !bookedSet.has(s));
-        if (clean.length > 0) return clean;
-        const candidates = ["C3", "C4", "D3", "D4", "B3", "B4", "A3", "A4"];
-        const fallback = candidates.filter((c) => !bookedSet.has(c)).slice(0, 2);
-        return fallback.length > 0 ? fallback : ["A1"];
-      });
+      setSelectedSeats((prev) => prev.filter((s) => !bookedSet.has(s)));
     }
   }, [isOpen, bookedSet]);
 
@@ -325,12 +338,29 @@ const PaymentModel = ({ setIsOpen, isOpen, price, movie, selectedShow: propShow 
         genres = movie.genre_ids.map((id) => TMDB_MAP[id]).filter(Boolean);
       }
 
-      // 1. Reserve seats on the Show in backend (if show exists)
+      // 1. Reserve seats on the Show in backend (blocking double-booking across all accounts)
       if (currentShow?._id && selectedSeats.length > 0) {
         try {
           await bookShowSeats(currentShow._id, selectedSeats);
         } catch (seatErr) {
-          console.warn("Seat booking warning:", seatErr);
+          console.error("Seat booking error:", seatErr);
+          alert(
+            `Booking Failed: Seat(s) ${selectedSeats.join(
+              ", "
+            )} are already booked by another user for this showtime. Please select different seats.`
+          );
+          // Refresh show details so booked seats show as disabled immediately
+          if (currentShow._id) {
+            getShowDetails(currentShow._id)
+              .then((res) => {
+                if (res && res.show) {
+                  setCurrentShow(res.show);
+                }
+              })
+              .catch(() => {});
+          }
+          setSelectedSeats([]);
+          return; // ABORT BOOKING FLOW!
         }
       }
 
@@ -400,10 +430,36 @@ const PaymentModel = ({ setIsOpen, isOpen, price, movie, selectedShow: propShow 
   };
 
   // Launch Razorpay with combined total (Ticket + Food)
-  const launchRazorPay = () => {
+  const launchRazorPay = async () => {
     if (selectedSeats.length === 0) {
       alert("Please select at least 1 seat to continue.");
       return;
+    }
+
+    // Pre-validate seats with backend to verify no other account has booked them
+    if (currentShow?._id) {
+      try {
+        const fresh = await getShowDetails(currentShow._id);
+        if (fresh && fresh.show) {
+          setCurrentShow(fresh.show);
+          const alreadyTaken = selectedSeats.filter((s) =>
+            (fresh.show.bookedSeats || []).includes(s)
+          );
+          if (alreadyTaken.length > 0) {
+            alert(
+              `Seat(s) ${alreadyTaken.join(
+                ", "
+              )} have just been booked by another user. Please select other available seats.`
+            );
+            setSelectedSeats((prev) =>
+              prev.filter((s) => !alreadyTaken.includes(s))
+            );
+            return;
+          }
+        }
+      } catch (err) {
+        console.warn("Pre-payment seat validation notice:", err);
+      }
     }
 
     const options = {
@@ -505,6 +561,26 @@ const PaymentModel = ({ setIsOpen, isOpen, price, movie, selectedShow: propShow 
                           </svg>
                         </button>
                       </div>
+
+                      {/* Disclaimer banner if user already booked this movie */}
+                      {existingBooking && (
+                        <div className="bg-amber-50 border-l-4 border-amber-500 rounded-r-xl p-3 mb-4 flex items-start gap-2.5 shadow-xs">
+                          <span className="text-lg">⚠️</span>
+                          <div className="text-xs text-amber-950 leading-relaxed">
+                            <span className="font-bold block">
+                              Disclaimer: You already have a confirmed booking for this movie!
+                            </span>
+                            <p className="text-amber-800 mt-0.5">
+                              Booking <b>#BMS-{(existingBooking._id || "").slice(-8).toUpperCase()}</b> for{" "}
+                              <b>{existingBooking.date}</b> ({existingBooking.time || existingBooking.showtime}) at{" "}
+                              <b>{existingBooking.theatre}</b> (Seats: {(existingBooking.seats || []).join(", ")}).
+                            </p>
+                            <p className="text-[11px] text-amber-700 font-medium mt-1">
+                              Continuing will book additional seats for this movie showtime.
+                            </p>
+                          </div>
+                        </div>
+                      )}
 
                       {/* Interactive Seat Selection Section */}
                       <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 md:p-4 mb-4">
