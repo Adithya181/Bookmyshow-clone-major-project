@@ -486,6 +486,107 @@ export const checkActiveBooking = async (userId, movieId) => {
   }
 };
 
+/**
+ * Send a message to CineBot AI Chatbot for movie recommendations and booking advice
+ * @param {string} message - User query or prompt
+ * @param {Array} conversationHistory - Prior messages in the current session
+ * @param {string} userId - Optional user ID for personalized history
+ */
+export const sendChatMessage = async (
+  message,
+  conversationHistory = [],
+  userId = null
+) => {
+  const resolvedId = userId || getCurrentUserId();
+  try {
+    const response = await fetch(`${BACKEND_URL}/api/chatbot/message`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        message,
+        userId: resolvedId,
+        conversationHistory,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Chatbot error: ${response.statusText}`);
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.error("[API] sendChatMessage error:", error);
+    // Graceful offline fallback
+    return {
+      success: true,
+      reply:
+        "I'm here to help with your movie choices! 🎬 You can explore top-rated action hits like **Deadpool & Wolverine**, sci-fi epics like **Dune: Part Two**, or family fun with **Inside Out 2**. Click on any movie card to book seats directly!",
+      recommendedMovies: [
+        {
+          id: 533535,
+          title: "Deadpool & Wolverine",
+          poster_path: "/8cdWjvZQUExUUTzyp4t6EDMubfO.jpg",
+          vote_average: 7.8,
+          genres: ["Action", "Comedy", "Science Fiction"],
+          overview: "Wade Wilson teams up with a reluctant Wolverine to save his homeworld.",
+        },
+        {
+          id: 693134,
+          title: "Dune: Part Two",
+          poster_path: "/8b8R8l88Qje9dn9OE8PY05Nxl1X.jpg",
+          vote_average: 8.3,
+          genres: ["Science Fiction", "Adventure"],
+          overview: "Paul Atreides unites with the Fremen on a path of revenge.",
+        },
+        {
+          id: 1022789,
+          title: "Inside Out 2",
+          poster_path: "/vpnVM9B6NMmQpWeZvzLvDESb2QY.jpg",
+          vote_average: 7.7,
+          genres: ["Animation", "Family", "Comedy"],
+          overview: "Riley enters high school as new emotions take over headquarters.",
+        },
+      ],
+      suggestedPrompts: [
+        "🔥 What's trending right now?",
+        "😂 Best comedy movies",
+        "🍿 What snacks should I get?",
+      ],
+    };
+  }
+};
+
+/**
+ * Fetch starter suggestions for the Chatbot
+ */
+export const getChatbotSuggestions = async () => {
+  try {
+    const response = await fetch(`${BACKEND_URL}/api/chatbot/suggestions`, {
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new Error("Failed to fetch suggestions");
+    }
+    return await response.json();
+  } catch (error) {
+    console.warn("[API] getChatbotSuggestions warning:", error);
+    return {
+      success: true,
+      suggestions: [
+        { label: "🔥 Trending Movies", prompt: "What are the most popular movies trending right now?" },
+        { label: "😂 Comedy & Fun", prompt: "Recommend the best funny movies to watch with friends" },
+        { label: "⚡ Action Thrillers", prompt: "I want a high-octane action movie with great stunts" },
+        { label: "💑 Date Night", prompt: "Recommend romantic movies suitable for a date night" },
+        { label: "🍿 Cinema Snacks", prompt: "What are the best food and beverage snacks to order?" },
+        { label: "🎟️ IMAX & Theatres", prompt: "Which theatres have IMAX screens and what are the ticket prices?" },
+      ],
+    };
+  }
+};
+
+
 
 
 

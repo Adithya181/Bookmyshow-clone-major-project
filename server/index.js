@@ -9,6 +9,7 @@ const bookingRoutes = require("./routes/booking.routes");
 const recommendationRoutes = require("./routes/recommendation.routes");
 const foodRoutes = require("./routes/food.routes");
 const showRoutes = require("./routes/show.routes");
+const chatbotRoutes = require("./routes/chatbot.routes");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -36,6 +37,7 @@ app.use("/api/bookings", bookingRoutes);
 app.use("/api/recommendations", recommendationRoutes);
 app.use("/api/food", foodRoutes);
 app.use("/api/shows", showRoutes);
+app.use("/api/chatbot", chatbotRoutes);
 
 
 
