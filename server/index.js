@@ -2,6 +2,7 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const connectDB = require("./config/db");
+const { warmUpEmailTransporter } = require("./utils/emailService");
 
 // Routes
 const userRoutes = require("./routes/user.routes");
@@ -10,6 +11,8 @@ const recommendationRoutes = require("./routes/recommendation.routes");
 const foodRoutes = require("./routes/food.routes");
 const showRoutes = require("./routes/show.routes");
 const chatbotRoutes = require("./routes/chatbot.routes");
+const promoRoutes = require("./routes/promo.routes");
+const reviewRoutes = require("./routes/review.routes");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -38,6 +41,8 @@ app.use("/api/recommendations", recommendationRoutes);
 app.use("/api/food", foodRoutes);
 app.use("/api/shows", showRoutes);
 app.use("/api/chatbot", chatbotRoutes);
+app.use("/api/promos", promoRoutes);
+app.use("/api/reviews", reviewRoutes);
 
 
 
@@ -71,6 +76,7 @@ app.get("/", (req, res) => {
 // Start Server and Connect Database
 const startServer = async (portToTry = PORT) => {
   await connectDB();
+  warmUpEmailTransporter();
   const server = app
     .listen(portToTry, () => {
       console.log(

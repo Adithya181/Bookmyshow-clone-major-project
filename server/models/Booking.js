@@ -51,6 +51,22 @@ const bookingSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    originalAmount: {
+      type: Number,
+      default: 0,
+    },
+    promoCode: {
+      type: String,
+      default: "",
+    },
+    discountAmount: {
+      type: Number,
+      default: 0,
+    },
+    userEmail: {
+      type: String,
+      default: "",
+    },
     status: {
       type: String,
       enum: ["CONFIRMED", "CANCELLED"],

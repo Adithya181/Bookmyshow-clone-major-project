@@ -1,7 +1,12 @@
 import React, { useEffect, useState, useMemo, useCallback } from "react";
 import { Link } from "react-router-dom";
 import DefaultlayoutHoc from "../layout/Default.layout";
-import { getUserBookings, cancelBooking, getCurrentUserId } from "../services/api";
+import {
+  getUserBookings,
+  cancelBooking,
+  getCurrentUserId,
+  isBookingExpired,
+} from "../services/api";
 import {
   FaTicketAlt,
   FaMapMarkerAlt,
@@ -15,6 +20,7 @@ import {
   FaExclamationTriangle,
   FaUndoAlt,
   FaQrcode,
+  FaHistory,
 } from "react-icons/fa";
 
 const MyBookingsPage = () => {
@@ -102,7 +108,14 @@ const MyBookingsPage = () => {
   // Filtered bookings based on active status filter
   const filteredBookings = useMemo(() => {
     if (filterStatus === "active") {
-      return bookings.filter((b) => b.status !== "CANCELLED");
+      return bookings.filter(
+        (b) => b.status !== "CANCELLED" && !isBookingExpired(b)
+      );
+    }
+    if (filterStatus === "expired") {
+      return bookings.filter(
+        (b) => b.status !== "CANCELLED" && isBookingExpired(b)
+      );
     }
     if (filterStatus === "cancelled") {
       return bookings.filter((b) => b.status === "CANCELLED");
@@ -111,7 +124,15 @@ const MyBookingsPage = () => {
   }, [bookings, filterStatus]);
 
   const activeCount = useMemo(
-    () => bookings.filter((b) => b.status !== "CANCELLED").length,
+    () =>
+      bookings.filter((b) => b.status !== "CANCELLED" && !isBookingExpired(b))
+        .length,
+    [bookings]
+  );
+  const expiredCount = useMemo(
+    () =>
+      bookings.filter((b) => b.status !== "CANCELLED" && isBookingExpired(b))
+        .length,
     [bookings]
   );
   const cancelledCount = useMemo(
@@ -212,7 +233,18 @@ const MyBookingsPage = () => {
                       : "text-gray-600 hover:text-gray-900"
                   }`}
                 >
-                  Active ({activeCount})
+                  Upcoming ({activeCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterStatus("expired")}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    filterStatus === "expired"
+                      ? "bg-amber-600 text-white shadow-xs"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  Expired ({expiredCount})
                 </button>
                 <button
                   type="button"
@@ -304,6 +336,8 @@ const MyBookingsPage = () => {
           <div className="space-y-6">
             {filteredBookings.map((booking) => {
               const isCancelled = booking.status === "CANCELLED";
+              const isExpired = !isCancelled && isBookingExpired(booking);
+              const isInactive = isCancelled || isExpired;
               const bookingIdFormatted = (
                 booking._id || "CONFIRMED"
               ).slice(-8).toUpperCase();
@@ -338,13 +372,19 @@ const MyBookingsPage = () => {
                   className={`bg-white rounded-2xl shadow-sm border overflow-hidden transition-all ${
                     isCancelled
                       ? "border-gray-300 opacity-75"
+                      : isExpired
+                      ? "border-amber-200 bg-amber-50/10 opacity-90"
                       : "border-gray-200 hover:shadow-md"
                   }`}
                 >
                   {/* Booking Card Header */}
                   <div
                     className={`px-6 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${
-                      isCancelled ? "bg-gray-100/80 border-gray-200" : "bg-gray-50/80 border-gray-200"
+                      isCancelled
+                        ? "bg-gray-100/80 border-gray-200"
+                        : isExpired
+                        ? "bg-amber-50/80 border-amber-200"
+                        : "bg-gray-50/80 border-gray-200"
                     }`}
                   >
                     <div className="flex items-center gap-2">
@@ -362,6 +402,11 @@ const MyBookingsPage = () => {
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-700 bg-gray-200 border border-gray-300 px-2.5 py-0.5 rounded-full">
                         <FaTimesCircle className="w-3 h-3 text-red-500" />
                         Cancelled &amp; Refunded
+                      </span>
+                    ) : isExpired ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-full">
+                        <FaHistory className="w-3 h-3 text-amber-700" />
+                        Booking Expired • Show Completed
                       </span>
                     ) : (
                       <div className="flex items-center gap-2">
@@ -438,6 +483,8 @@ const MyBookingsPage = () => {
                                 className={`font-mono font-bold text-xs px-2.5 py-1 rounded shadow-2xs ${
                                   isCancelled
                                     ? "bg-gray-200 text-gray-500 line-through"
+                                    : isExpired
+                                    ? "bg-amber-100 text-amber-800 border border-amber-300"
                                     : "bg-red-600 text-white"
                                 }`}
                               >
@@ -445,6 +492,11 @@ const MyBookingsPage = () => {
                               </span>
                             ))}
                           </div>
+                          {isExpired && (
+                            <p className="mt-2.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
+                              ⏳ Showtime completed on {booking.date} ({booking.time || booking.showtime}). This ticket has expired and is kept for your watch history.
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -512,16 +564,22 @@ const MyBookingsPage = () => {
                               className={`text-[10px] font-bold px-2 py-1 rounded ${
                                 isCancelled
                                   ? "bg-gray-200 text-gray-600"
+                                  : isExpired
+                                  ? "bg-amber-100 text-amber-800"
                                   : "bg-green-100 text-green-800"
                               }`}
                             >
-                              {isCancelled ? "100% Refunded" : "Paid via Razorpay"}
+                              {isCancelled
+                                ? "100% Refunded"
+                                : isExpired
+                                ? "Show Completed"
+                                : "Paid via Razorpay"}
                             </span>
                           </div>
 
                           {/* Cancellation Button / Status */}
                           <div>
-                            {!isCancelled ? (
+                            {!isInactive ? (
                               <button
                                 type="button"
                                 onClick={() => setCancellingBooking(booking)}
@@ -529,6 +587,10 @@ const MyBookingsPage = () => {
                               >
                                 <FaUndoAlt className="w-3 h-3" /> Unbook / Cancel Tickets
                               </button>
+                            ) : isExpired ? (
+                              <div className="bg-amber-50 text-amber-800 text-center py-2 px-2 rounded-lg text-xs font-semibold border border-amber-200">
+                                Booking Expired • Show Ended
+                              </div>
                             ) : (
                               <div className="bg-gray-100 text-gray-600 text-center py-1.5 rounded-lg text-xs font-medium border border-gray-200">
                                 Refund Credited to Source
@@ -554,6 +616,10 @@ const MyBookingsPage = () => {
                         {isCancelled ? (
                           <span className="text-red-500 font-semibold">
                             Seats released back to theater inventory
+                          </span>
+                        ) : isExpired ? (
+                          <span className="text-amber-700 font-semibold">
+                            Expired M-Ticket • No longer valid for entry
                           </span>
                         ) : (
                           <span>

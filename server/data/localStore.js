@@ -8,6 +8,7 @@ const DB_FILE = path.join(DATA_DIR, "local_db.json");
 let shows = [];
 let bookings = [];
 let foodOrders = [];
+let reviews = [];
 let users = new Map();
 
 /**
@@ -26,6 +27,7 @@ const init = () => {
         shows = Array.isArray(parsed.shows) ? parsed.shows : [];
         bookings = Array.isArray(parsed.bookings) ? parsed.bookings : [];
         foodOrders = Array.isArray(parsed.foodOrders) ? parsed.foodOrders : [];
+        reviews = Array.isArray(parsed.reviews) ? parsed.reviews : [];
         if (Array.isArray(parsed.users)) {
           users = new Map(parsed.users.map((u) => [String(u.googleId || u._id || u.email), u]));
         }
@@ -43,6 +45,7 @@ const init = () => {
     shows = [];
     bookings = [];
     foodOrders = [];
+    reviews = [];
     users = new Map();
   }
 };
@@ -56,6 +59,7 @@ const save = () => {
       shows,
       bookings,
       foodOrders,
+      reviews,
       users: Array.from(users.values()),
       lastUpdated: new Date().toISOString(),
     };
@@ -91,6 +95,14 @@ module.exports = {
   },
   set foodOrders(newOrders) {
     foodOrders = newOrders;
+    save();
+  },
+
+  get reviews() {
+    return reviews;
+  },
+  set reviews(newReviews) {
+    reviews = newReviews;
     save();
   },
 
@@ -159,5 +171,18 @@ module.exports = {
       }
     }
     return null;
+  },
+
+  // Helper review methods
+  getReviewsByMovie: (movieId) => {
+    return reviews
+      .filter((r) => String(r.movieId) === String(movieId))
+      .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  },
+
+  addReview: (review) => {
+    reviews.unshift(review);
+    save();
+    return review;
   },
 };

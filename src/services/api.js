@@ -2,6 +2,70 @@ const BACKEND_URL =
   process.env.REACT_APP_BACKEND_URL || "http://localhost:5001";
 
 /**
+ * Format Date to local YYYY-MM-DD
+ */
+export const formatLocalDate = (dateObj = new Date()) => {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
+/**
+ * Parse YYYY-MM-DD + optional showtime ("07:30 PM") into a local Date
+ */
+export const parseShowDateTime = (dateStr, timeStr = "") => {
+  if (!dateStr || typeof dateStr !== "string") return null;
+  const dateMatch = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch) {
+    const parsed = new Date(dateStr);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  const year = parseInt(dateMatch[1], 10);
+  const month = parseInt(dateMatch[2], 10) - 1;
+  const day = parseInt(dateMatch[3], 10);
+
+  if (!timeStr || typeof timeStr !== "string" || !timeStr.trim()) {
+    return new Date(year, month, day, 23, 59, 59, 999);
+  }
+
+  const ampmMatch = timeStr.trim().toUpperCase().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
+  if (ampmMatch) {
+    let hours = parseInt(ampmMatch[1], 10);
+    const minutes = parseInt(ampmMatch[2], 10);
+    const meridiem = ampmMatch[3];
+    if (meridiem === "PM" && hours !== 12) hours += 12;
+    if (meridiem === "AM" && hours === 12) hours = 0;
+    return new Date(year, month, day, hours, minutes, 0, 0);
+  }
+
+  return new Date(year, month, day, 23, 59, 59, 999);
+};
+
+/**
+ * Check whether a showtime is strictly in the future
+ */
+export const isShowInFuture = (dateStr, timeStr = "") => {
+  const dt = parseShowDateTime(dateStr, timeStr);
+  if (!dt) return true;
+  return dt.getTime() > Date.now();
+};
+
+/**
+ * Check whether a booking has passed its scheduled showtime
+ */
+export const isBookingExpired = (booking) => {
+  if (!booking || booking.status === "CANCELLED") return false;
+  if (booking.isExpired === true || booking.effectiveStatus === "EXPIRED") {
+    return true;
+  }
+  const dt = parseShowDateTime(booking.date, booking.time || booking.showtime);
+  if (!dt) return false;
+  return dt.getTime() <= Date.now();
+};
+
+/**
  * Consistently retrieves current user identifier:
  * - If logged in: returns googleId or _id or email
  * - If not logged in: generates & persists a stable guest session ID in localStorage
@@ -26,6 +90,66 @@ export const getCurrentUserId = () => {
     localStorage.setItem("bms_guest_id", guestId);
   }
   return guestId;
+};
+
+/**
+ * Collect user aliases and device booking IDs (scoped ONLY to the current user)
+ * from localStorage so personalization & bookings stay isolated per account.
+ */
+const getCurrentUserAliases = (userId) => {
+  const resolvedId = userId || getCurrentUserId();
+  const aliases = new Set([String(resolvedId)]);
+
+  if (typeof window !== "undefined") {
+    try {
+      const storedUser = JSON.parse(localStorage.getItem("user") || "null");
+      if (storedUser) {
+        [storedUser.googleId, storedUser._id, storedUser.email].forEach((id) => {
+          if (id) aliases.add(String(id));
+        });
+      } else {
+        const guestId = localStorage.getItem("bms_guest_id");
+        if (guestId) aliases.add(String(guestId));
+        aliases.add("guest");
+        aliases.add("guest_user");
+      }
+    } catch (e) {
+      console.warn("Could not read user aliases:", e);
+    }
+  }
+
+  return { resolvedId: String(resolvedId), aliases };
+};
+
+const filterDeviceBookingsForUser = (deviceBookings = [], aliases = new Set()) => {
+  return deviceBookings.filter((b) => {
+    if (!b || !b.userId) return false;
+    return aliases.has(String(b.userId));
+  });
+};
+
+const getUserRecommendationContext = (userId) => {
+  const { resolvedId, aliases } = getCurrentUserAliases(userId);
+  let deviceBookingIds = [];
+
+  if (typeof window !== "undefined") {
+    try {
+      const deviceBookings = JSON.parse(
+        localStorage.getItem("bms_device_bookings") || "[]"
+      );
+      deviceBookingIds = filterDeviceBookingsForUser(deviceBookings, aliases)
+        .map((b) => String(b._id))
+        .filter(Boolean);
+    } catch (e) {
+      console.warn("Could not read device bookings:", e);
+    }
+  }
+
+  return {
+    resolvedId,
+    aliases: Array.from(aliases),
+    deviceBookingIds,
+  };
 };
 
 /**
@@ -57,12 +181,25 @@ export const syncUser = async (userData) => {
  */
 export const createBooking = async (bookingData) => {
   try {
+    let enrichedPayload = { ...bookingData };
+    if (typeof window !== "undefined") {
+      try {
+        const storedUser = JSON.parse(localStorage.getItem("user") || "null");
+        if (storedUser) {
+          enrichedPayload.userEmail =
+            enrichedPayload.userEmail || storedUser.email || "";
+          enrichedPayload.userName =
+            enrichedPayload.userName || storedUser.name || storedUser.given_name || "";
+        }
+      } catch (e) {}
+    }
+
     const response = await fetch(`${BACKEND_URL}/api/bookings`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(bookingData),
+      body: JSON.stringify(enrichedPayload),
     });
     if (!response.ok) {
       throw new Error(`Booking creation failed: ${response.statusText}`);
@@ -108,15 +245,16 @@ export const createBooking = async (bookingData) => {
  * @param {string} userId - Google ID or MongoDB ID
  */
 export const getUserBookings = async (userId) => {
-  const resolvedId = userId || getCurrentUserId();
+  const { resolvedId, aliases } = getCurrentUserAliases(userId);
 
   let localDeviceBookings = [];
   let deviceBookingIds = [];
   if (typeof window !== "undefined") {
     try {
-      localDeviceBookings = JSON.parse(
+      const allDeviceBookings = JSON.parse(
         localStorage.getItem("bms_device_bookings") || "[]"
       );
+      localDeviceBookings = filterDeviceBookingsForUser(allDeviceBookings, aliases);
       deviceBookingIds = localDeviceBookings
         .map((b) => String(b._id))
         .filter(Boolean);
@@ -172,10 +310,19 @@ export const getUserBookings = async (userId) => {
  * @param {string} userId - Google ID or MongoDB ID (or persistent guest ID)
  */
 export const getRecommendations = async (userId) => {
-  const resolvedId = userId || getCurrentUserId();
+  const { resolvedId, aliases, deviceBookingIds } =
+    getUserRecommendationContext(userId);
   try {
+    const query = new URLSearchParams({
+      t: String(Date.now()),
+      aliases: aliases.join(","),
+      ...(deviceBookingIds.length > 0
+        ? { deviceIds: deviceBookingIds.join(",") }
+        : {}),
+    });
+
     const response = await fetch(
-      `${BACKEND_URL}/api/recommendations/${encodeURIComponent(resolvedId)}?t=${Date.now()}`,
+      `${BACKEND_URL}/api/recommendations/${encodeURIComponent(resolvedId)}?${query.toString()}`,
       { cache: "no-store" }
     );
     if (!response.ok) {
@@ -439,16 +586,19 @@ export const checkActiveBooking = async (userId, movieId) => {
       }
     }
 
-    // Also check local device bookings in case user logged out or session switched
+    // Also check local device bookings scoped to current user
     if (!activeBooking && typeof window !== "undefined") {
       try {
-        const deviceBookings = JSON.parse(
-          localStorage.getItem("bms_device_bookings") || "[]"
+        const { aliases } = getCurrentUserAliases(resolvedId);
+        const deviceBookings = filterDeviceBookingsForUser(
+          JSON.parse(localStorage.getItem("bms_device_bookings") || "[]"),
+          aliases
         );
         const found = deviceBookings.find(
           (b) =>
             String(b.movieId) === String(movieId) &&
-            b.status !== "CANCELLED"
+            b.status !== "CANCELLED" &&
+            !isBookingExpired(b)
         );
         if (found) {
           activeBooking = found;
@@ -463,18 +613,21 @@ export const checkActiveBooking = async (userId, movieId) => {
     };
   } catch (error) {
     console.error("[API] checkActiveBooking error:", error);
-    // Fallback to checking local device bookings
+    // Fallback to checking local device bookings scoped to current user
     let fallbackBooking = null;
     if (typeof window !== "undefined") {
       try {
-        const deviceBookings = JSON.parse(
-          localStorage.getItem("bms_device_bookings") || "[]"
+        const { aliases } = getCurrentUserAliases(resolvedId);
+        const deviceBookings = filterDeviceBookingsForUser(
+          JSON.parse(localStorage.getItem("bms_device_bookings") || "[]"),
+          aliases
         );
         fallbackBooking =
           deviceBookings.find(
             (b) =>
               String(b.movieId) === String(movieId) &&
-              b.status !== "CANCELLED"
+              b.status !== "CANCELLED" &&
+              !isBookingExpired(b)
           ) || null;
       } catch (e) {}
     }
@@ -585,6 +738,272 @@ export const getChatbotSuggestions = async () => {
     };
   }
 };
+
+/**
+ * Fallback local seat recommender when offline
+ */
+const recommendSeatsLocally = (
+  bookedSeats = [],
+  groupSize = 2,
+  companionType = "auto"
+) => {
+  const mode = String(companionType || "auto").toLowerCase();
+  const rowsByMode = {
+    family: ["C", "B", "D", "E", "F", "A"],
+    friends: ["E", "F", "D", "C", "B", "A"],
+    couple: ["E", "F", "D", "C", "B", "A"],
+    solo: ["D", "C", "E", "B", "F", "A"],
+    auto: ["D", "C", "E", "B", "F", "A"],
+  };
+  const rows = rowsByMode[mode] || rowsByMode.auto;
+  const cols = [5, 4, 6, 3, 7, 2, 8, 1, 9, 10];
+  const booked = new Set(bookedSeats);
+  const count = Math.min(Math.max(Number(groupSize) || 2, 1), 8);
+
+  for (const row of rows) {
+    for (let start = 1; start <= 10 - count + 1; start++) {
+      const candidate = [];
+      for (let i = 0; i < count; i++) {
+        candidate.push(`${row}${start + i}`);
+      }
+      if (candidate.every((s) => !booked.has(s))) {
+        const avgCol = start + (count - 1) / 2;
+        if (Math.abs(avgCol - 5.5) <= 2.5 || row === "A" || row === "F") {
+          return {
+            success: true,
+            recommendedSeats: candidate,
+            alternateOptions: [],
+            groupSize: count,
+            companionType: mode,
+            isContiguous: true,
+            zone: row === "D" || row === "C" ? "Center Prime View" : "Standard Section",
+            reason: `Selected contiguous seats in Row ${row} tailored for ${
+              mode === "auto" ? "your group" : mode
+            }.`,
+          };
+        }
+      }
+    }
+  }
+
+  const picked = [];
+  for (const row of rows) {
+    for (const col of cols) {
+      const seat = `${row}${col}`;
+      if (!booked.has(seat) && picked.length < count) {
+        picked.push(seat);
+      }
+    }
+  }
+  return {
+    success: true,
+    recommendedSeats: picked,
+    alternateOptions: [],
+    groupSize: picked.length,
+    companionType: mode,
+    isContiguous: false,
+    zone: "Best Available",
+    reason: "Selected the best remaining seats available for your group.",
+  };
+};
+
+/**
+ * Get AI-recommended optimal seats based on group size, companion context, seat availability, layout & past preferences
+ */
+export const getSeatRecommendations = async ({
+  userId = null,
+  showId = "",
+  groupSize = 2,
+  companionType = "auto",
+  bookedSeats = [],
+} = {}) => {
+  const { resolvedId, aliases, deviceBookingIds } =
+    getUserRecommendationContext(userId);
+  try {
+    const response = await fetch(`${BACKEND_URL}/api/recommendations/seats`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        userId: resolvedId,
+        showId,
+        groupSize,
+        companionType,
+        aliases: aliases.join(","),
+        deviceIds: deviceBookingIds,
+        bookedSeats,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Seat recommendation failed: ${response.statusText}`);
+    }
+
+    return await response.json();
+  } catch (error) {
+    console.warn("[API] getSeatRecommendations fallback:", error);
+    return recommendSeatsLocally(bookedSeats, groupSize, companionType);
+  }
+};
+
+/**
+ * Fetch available promo codes / offers
+ */
+export const getPromoCodes = async () => {
+  try {
+    const response = await fetch(`${BACKEND_URL}/api/promos?t=${Date.now()}`, {
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new Error(`Fetch promos failed: ${response.statusText}`);
+    }
+    return await response.json();
+  } catch (error) {
+    console.warn("[API] getPromoCodes fallback:", error);
+    return {
+      success: true,
+      promos: [
+        {
+          code: "BMS50",
+          title: "Flat ₹50 Off Tickets",
+          description: "Flat ₹50 off on movie tickets (min. ticket value ₹300)",
+          target: "tickets",
+        },
+        {
+          code: "MOVIE20",
+          title: "20% Off Movie Tickets",
+          description: "Get 20% off on ticket subtotal up to ₹150",
+          target: "tickets",
+        },
+        {
+          code: "SNACK30",
+          title: "30% Off Cinema Snacks",
+          description: "Save 30% on F&B pre-booking up to ₹100",
+          target: "food",
+        },
+        {
+          code: "WEEKEND100",
+          title: "₹100 Off Combo Order",
+          description: "Flat ₹100 off on total order of ₹600 or more",
+          target: "total",
+        },
+      ],
+    };
+  }
+};
+
+/**
+ * Validate a promo code against ticket and food totals
+ */
+export const validatePromoCode = async ({
+  code,
+  ticketAmount = 0,
+  foodAmount = 0,
+}) => {
+  try {
+    const response = await fetch(`${BACKEND_URL}/api/promos/validate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, ticketAmount, foodAmount }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        success: false,
+        valid: false,
+        message: data.message || "Invalid promo code.",
+      };
+    }
+    return data;
+  } catch (error) {
+    console.error("[API] validatePromoCode error:", error);
+    return {
+      success: false,
+      valid: false,
+      message: "Unable to validate promo code right now.",
+    };
+  }
+};
+
+/**
+ * Fetch verified reviews and review eligibility for a movie
+ */
+export const getMovieReviews = async (movieId) => {
+  const { resolvedId, aliases, deviceBookingIds } =
+    getUserRecommendationContext(null);
+  try {
+    const query = new URLSearchParams({
+      userId: resolvedId,
+      aliases: aliases.join(","),
+      ...(deviceBookingIds.length > 0
+        ? { deviceIds: deviceBookingIds.join(",") }
+        : {}),
+      t: String(Date.now()),
+    });
+    const response = await fetch(
+      `${BACKEND_URL}/api/reviews/${encodeURIComponent(movieId)}?${query.toString()}`,
+      { cache: "no-store" }
+    );
+    if (!response.ok) {
+      throw new Error(`Fetch reviews failed: ${response.statusText}`);
+    }
+    return await response.json();
+  } catch (error) {
+    console.error("[API] getMovieReviews error:", error);
+    return {
+      success: false,
+      totalReviews: 0,
+      averageRating: 0,
+      reviews: [],
+      canReview: false,
+      hasExpiredBooking: false,
+      hasAlreadyReviewed: false,
+    };
+  }
+};
+
+/**
+ * Submit a verified review for a movie (requires an Expired booking)
+ */
+export const submitMovieReview = async ({
+  movieId,
+  movieTitle = "",
+  rating,
+  comment,
+}) => {
+  const { resolvedId, aliases, deviceBookingIds } =
+    getUserRecommendationContext(null);
+  let userName = "";
+  if (typeof window !== "undefined") {
+    try {
+      const storedUser = JSON.parse(localStorage.getItem("user") || "null");
+      userName = storedUser?.name || storedUser?.given_name || "";
+    } catch (e) {}
+  }
+
+  const response = await fetch(`${BACKEND_URL}/api/reviews`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      userId: resolvedId,
+      userName,
+      movieId: String(movieId),
+      movieTitle,
+      rating,
+      comment,
+      aliases,
+      deviceIds: deviceBookingIds,
+    }),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.message || "Failed to submit review.");
+  }
+  return data;
+};
+
 
 
 

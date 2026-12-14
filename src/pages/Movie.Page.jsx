@@ -9,6 +9,7 @@ import PosterSlider from "../components/PosterSlider/PosterSlider.Component";
 import MovieHero from "../components/MovieHero/MovieHero.Component";
 import Cast from "../components/Cast/Cast.Component";
 import Showtimes from "../components/Showtimes/Showtimes.Component";
+import MovieReviews from "../components/Reviews/MovieReviews.Component";
 import Loader from "../components/Loader/Loader";
 import Footer from "../components/Footer/Footer.Component";
 
@@ -228,6 +229,16 @@ const MoviePage = () => {
                 ))}
               </Slider>
             </div>
+
+            <div className="my-8">
+              <hr />
+            </div>
+
+            {/* Verified Audience Reviews & Ratings */}
+            <MovieReviews
+              movieId={id}
+              movieTitle={movie.original_title || movie.title}
+            />
 
             <div className="my-8">
               <hr />

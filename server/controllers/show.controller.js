@@ -1,6 +1,11 @@
 const mongoose = require("mongoose");
 const Show = require("../models/Show");
 const localStore = require("../data/localStore");
+const {
+  formatLocalDate,
+  parseShowDateTime,
+  isShowInFuture,
+} = require("../utils/showTimeUtils");
 
 const slugify = (str) =>
   String(str || "")
@@ -52,13 +57,6 @@ const THEATRES_CATALOG = [
     ],
   },
 ];
-
-const formatLocalDate = (dateObj) => {
-  const y = dateObj.getFullYear();
-  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
-  const d = String(dateObj.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-};
 
 /**
  * Helper to generate the next N days formatted as YYYY-MM-DD (local time)
@@ -121,10 +119,20 @@ const ensureUpcomingShowsForMovie = (movieId, movieTitle = "Movie") => {
     localStore.save();
   }
 
-  // Return upcoming shows sorted by date and time
+  // Return upcoming future shows sorted chronologically
+  const now = new Date();
   const activeShows = localStore.shows
-    .filter((s) => String(s.movieId) === String(movieId) && currentDatesSet.has(s.date))
-    .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+    .filter(
+      (s) =>
+        String(s.movieId) === String(movieId) &&
+        currentDatesSet.has(s.date) &&
+        isShowInFuture(s.date, s.time, now)
+    )
+    .sort((a, b) => {
+      const dtA = parseShowDateTime(a.date, a.time);
+      const dtB = parseShowDateTime(b.date, b.time);
+      return (dtA ? dtA.getTime() : 0) - (dtB ? dtB.getTime() : 0);
+    });
 
   return activeShows;
 };
@@ -284,10 +292,19 @@ const getShowsByMovie = async (req, res) => {
         });
       }
 
+      const now = new Date();
+      const upcomingShows = shows
+        .filter((s) => isShowInFuture(s.date, s.time, now))
+        .sort((a, b) => {
+          const dtA = parseShowDateTime(a.date, a.time);
+          const dtB = parseShowDateTime(b.date, b.time);
+          return (dtA ? dtA.getTime() : 0) - (dtB ? dtB.getTime() : 0);
+        });
+
       return res.status(200).json({
         success: true,
-        count: shows.length,
-        shows,
+        count: upcomingShows.length,
+        shows: upcomingShows,
       });
     } else {
       const activeShows = ensureUpcomingShowsForMovie(movieId, movieTitle);
@@ -386,6 +403,13 @@ const bookShowSeats = async (req, res) => {
         });
       }
 
+      if (!isShowInFuture(show.date, show.time)) {
+        return res.status(400).json({
+          success: false,
+          message: "Booking closed: You can only book seats for future dates and upcoming showtimes.",
+        });
+      }
+
       // Check if any seat is already booked
       const alreadyBooked = seats.filter((s) => show.bookedSeats.includes(s));
       if (alreadyBooked.length > 0) {
@@ -409,6 +433,20 @@ const bookShowSeats = async (req, res) => {
         return res.status(404).json({
           success: false,
           message: "Show not found",
+        });
+      }
+
+      if (!isShowInFuture(show.date, show.time)) {
+        return res.status(400).json({
+          success: false,
+          message: "Booking closed: You can only book seats for future dates and upcoming showtimes.",
+        });
+      }
+
+      if (!isShowInFuture(show.date, show.time)) {
+        return res.status(400).json({
+          success: false,
+          message: "Booking closed: You can only book seats for future dates and upcoming showtimes.",
         });
       }
 

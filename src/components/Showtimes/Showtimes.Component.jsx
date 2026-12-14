@@ -1,6 +1,12 @@
 import React, { useState, useEffect, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
-import { getShowsByMovie, checkActiveBooking, getCurrentUserId } from "../../services/api";
+import {
+  getShowsByMovie,
+  checkActiveBooking,
+  getCurrentUserId,
+  formatLocalDate,
+  isShowInFuture,
+} from "../../services/api";
 import { MovieContext } from "../../context/Movie.context";
 import { FaHeart, FaMobileAlt, FaUtensils, FaInfoCircle, FaExclamationTriangle } from "react-icons/fa";
 
@@ -70,13 +76,6 @@ const CLIENT_THEATRES = [
     ],
   },
 ];
-
-const formatLocalDate = (d) => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-};
 
 const Showtimes = ({ movieId, movieTitle }) => {
   const { openShowBooking } = useContext(MovieContext);
@@ -176,16 +175,26 @@ const Showtimes = ({ movieId, movieTitle }) => {
     };
   }, [movieId, movieTitle]);
 
-  // Filter shows by selected date with client fallback resilience
+  // Filter shows by selected date: strictly future dates/times only!
   const showsForDate = useMemo(() => {
-    const fromApi = shows.filter((s) => s.date === selectedDate);
+    const todayStr = formatLocalDate(new Date());
+    if (selectedDate && selectedDate < todayStr) {
+      return [];
+    }
+
+    const fromApi = shows.filter(
+      (s) => s.date === selectedDate && isShowInFuture(s.date, s.time)
+    );
     if (fromApi.length > 0) return fromApi;
 
-    // Fallback: generate shows for selectedDate so user NEVER sees "0 shows"
+    // Fallback for future dates (or remaining future times today) so upcoming dates never appear empty
     const fallbackList = [];
     CLIENT_THEATRES.forEach((tc) => {
       tc.screens.forEach((sc) => {
         sc.times.forEach((timeStr) => {
+          if (!isShowInFuture(selectedDate, timeStr)) {
+            return;
+          }
           const slug = (str) =>
             String(str || "")
               .toLowerCase()
@@ -260,6 +269,9 @@ const Showtimes = ({ movieId, movieTitle }) => {
             </p>
           </div>
           <div className="flex items-center gap-4 text-xs text-gray-300">
+            <span className="bg-white/10 text-gray-200 px-2.5 py-0.5 rounded-full text-[11px] font-medium">
+              📅 Upcoming Shows Only
+            </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-green-500 inline-block"></span>
               Available
@@ -392,19 +404,44 @@ const Showtimes = ({ movieId, movieTitle }) => {
               <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center mx-auto text-gray-400 mb-2">
                 <FaInfoCircle className="w-6 h-6" />
               </div>
-              <h3 className="text-base font-bold text-gray-800">
-                No shows match the selected time filter
-              </h3>
-              <p className="text-xs text-gray-500 mt-1">
-                Try switching to "All Shows" or choosing another date tab above.
-              </p>
-              <button
-                type="button"
-                onClick={() => setActiveTimeFilter("all")}
-                className="mt-3 text-xs font-bold text-red-600 hover:underline"
-              >
-                Clear Time Filter
-              </button>
+              {showsForDate.length === 0 ? (
+                <>
+                  <h3 className="text-base font-bold text-gray-800">
+                    All showtimes for this date have already passed
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-1">
+                    Bookings are only available for upcoming future dates &amp; showtimes.
+                  </p>
+                  {dateTabs[1] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedDate(dateTabs[1].iso);
+                        setActiveTimeFilter("all");
+                      }}
+                      className="mt-3 bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors cursor-pointer"
+                    >
+                      View Tomorrow's Shows ({dateTabs[1].dayNum} {dateTabs[1].monthName})
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <h3 className="text-base font-bold text-gray-800">
+                    No upcoming shows match the selected time filter
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-1">
+                    Past showtimes for today are hidden. Try switching to "All Shows" or choosing another future date above.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTimeFilter("all")}
+                    className="mt-3 text-xs font-bold text-red-600 hover:underline cursor-pointer"
+                  >
+                    Clear Time Filter
+                  </button>
+                </>
+              )}
             </div>
           ) : (
             <div className="space-y-5">

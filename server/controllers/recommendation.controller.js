@@ -1,7 +1,9 @@
 const mongoose = require("mongoose");
 const Booking = require("../models/Booking");
+const Show = require("../models/Show");
 const User = require("../models/User");
-const { inMemoryBookings } = require("./booking.controller");
+const localStore = require("../data/localStore");
+const { recommendSeats } = require("../utils/seatRecommendationEngine");
 
 /**
  * ============================================================================
@@ -224,47 +226,124 @@ const FALLBACK_MOVIES = [
 ];
 
 /**
- * GET /api/recommendations/:userId
- * Main recommendation handler.
+ * Bookings are stored under whichever id was current at checkout
+ * (Google id, Mongo id, or email). Collect every alias for this person.
  */
+const collectUserIds = async (userId, aliasQuery) => {
+  const ids = new Set();
+  const add = (value) => {
+    if (value === undefined || value === null) return;
+    const text = String(value).trim();
+    if (!text || text === "null" || text === "undefined") return;
+    ids.add(text);
+  };
+
+  add(userId);
+  if (aliasQuery) {
+    String(aliasQuery)
+      .split(",")
+      .forEach((part) => add(part));
+  }
+
+  if ([...ids].some((id) => id === "guest" || id === "guest_user" || id.startsWith("guest"))) {
+    add("guest");
+    add("guest_user");
+  }
+
+  for (const id of [...ids]) {
+    const localUser = localStore.getUserRecord(id);
+    if (localUser) {
+      add(localUser.googleId);
+      add(localUser._id);
+      add(localUser.email);
+    }
+  }
+
+  if (mongoose.connection.readyState === 1 && ids.size > 0) {
+    const or = [];
+    for (const id of ids) {
+      or.push({ googleId: id });
+      or.push({ email: id });
+      if (mongoose.isValidObjectId(id)) or.push({ _id: id });
+    }
+    const users = await User.find({ $or: or }).lean();
+    users.forEach((user) => {
+      add(user._id);
+      add(user.googleId);
+      add(user.email);
+    });
+  }
+
+  return ids;
+};
+
+const loadUserBookings = async (idSet, deviceIds = []) => {
+  const safeIds = idSet instanceof Set ? idSet : new Set();
+  const deviceSet = new Set(
+    (Array.isArray(deviceIds) ? deviceIds : [])
+      .map((id) => String(id).trim())
+      .filter(Boolean)
+  );
+  if (safeIds.size === 0 && deviceSet.size === 0) return [];
+
+  const byId = new Map();
+  const remember = (booking) => {
+    if (!booking || !booking._id) return;
+    const key = String(booking._id);
+    if (!byId.has(key)) byId.set(key, booking);
+  };
+
+  if (mongoose.connection.readyState === 1) {
+    const orConditions = [];
+    if (safeIds.size > 0) {
+      orConditions.push({ userId: { $in: Array.from(safeIds) } });
+    }
+    if (deviceSet.size > 0) {
+      orConditions.push({ _id: { $in: Array.from(deviceSet) } });
+    }
+    if (orConditions.length > 0) {
+      const mongoBookings = await Booking.find({ $or: orConditions })
+        .sort({ bookedAt: -1 })
+        .lean();
+      mongoBookings.forEach(remember);
+    }
+  }
+
+  (localStore.bookings || [])
+    .filter(
+      (booking) =>
+        safeIds.has(String(booking.userId)) || deviceSet.has(String(booking._id))
+    )
+    .forEach(remember);
+
+  const bookings = Array.from(byId.values()).sort(
+    (a, b) => new Date(b.bookedAt || 0) - new Date(a.bookedAt || 0)
+  );
+
+  const active = bookings.filter((booking) => booking.status !== "CANCELLED");
+  return active.length > 0 ? active : bookings;
+};
+
+const genreLabel = (genre) => {
+  if (typeof genre === "string") return genre;
+  if (genre && typeof genre === "object" && typeof genre.name === "string") {
+    return genre.name;
+  }
+  return "";
+};
+
 const getRecommendations = async (req, res) => {
   try {
     const { userId } = req.params;
 
-    // Step 1: Pull user's past bookings
-    let userBookings = [];
-
-    if (userId && userId !== "null" && userId !== "undefined") {
-      const idList = [String(userId)];
-      // If guest or guest session, link generic guest bookings
-      if (userId.startsWith("guest") || userId === "guest" || userId === "guest_user") {
-        idList.push("guest", "guest_user");
-      }
-
-      if (mongoose.connection.readyState === 1) {
-        const isObjectId = mongoose.isValidObjectId(userId);
-        const user = await User.findOne({
-          $or: [
-            { googleId: String(userId) },
-            ...(isObjectId ? [{ _id: userId }] : []),
-          ],
-        });
-
-        if (user) {
-          idList.push(String(user._id));
-          idList.push(String(user.googleId));
-        }
-
-        userBookings = await Booking.find({
-          userId: { $in: Array.from(new Set(idList)) },
-        }).sort({ bookedAt: -1 });
-      } else {
-        const idSet = new Set(idList);
-        userBookings = inMemoryBookings
-          .filter((b) => idSet.has(String(b.userId)))
-          .sort((a, b) => new Date(b.bookedAt) - new Date(a.bookedAt));
-      }
-    }
+    // Step 1: Pull user's past bookings from MongoDB and the local store.
+    // The local store is the source of truth when MongoDB is offline, and
+    // bookings may be keyed by email rather than Google id.
+    const deviceIds = req.query.deviceIds
+      ? String(req.query.deviceIds).split(",").map((s) => s.trim()).filter(Boolean)
+      : [];
+    const idSet = await collectUserIds(userId, req.query.aliases);
+    const userBookings = await loadUserBookings(idSet, deviceIds);
 
     // =========================================================================
     // COLD START STRATEGY:
@@ -311,7 +390,7 @@ const getRecommendations = async (req, res) => {
     const latestBooking = userBookings[0];
     const latestGenres = new Set(
       (latestBooking?.genres || [])
-        .map((g) => normalizeGenre(g))
+        .map((g) => normalizeGenre(genreLabel(g)))
         .filter(Boolean)
     );
 
@@ -325,13 +404,13 @@ const getRecommendations = async (req, res) => {
 
       if (Array.isArray(b.genres)) {
         b.genres.forEach((genre) => {
-          const norm = normalizeGenre(genre);
+          const label = genreLabel(genre);
+          const norm = normalizeGenre(label);
           if (norm) {
             genreFrequency[norm] =
               (genreFrequency[norm] || 0) + recencyWeight;
             if (!genreDisplayNames[norm]) {
-              genreDisplayNames[norm] =
-                typeof genre === "string" ? genre.trim() : norm;
+              genreDisplayNames[norm] = label.trim() || norm;
             }
           }
         });
@@ -377,6 +456,8 @@ const getRecommendations = async (req, res) => {
       fetchFromTMDB("/movie/now_playing?page=1"),
       fetchFromTMDB("/movie/now_playing?page=2"),
       fetchFromTMDB("/movie/popular?page=1"),
+      fetchFromTMDB("/discover/movie?with_original_language=te&sort_by=popularity.desc&page=1"),
+      fetchFromTMDB("/discover/movie?with_original_language=hi&sort_by=popularity.desc&page=1"),
     ]);
 
     let candidateMovies = [
@@ -495,6 +576,70 @@ const getRecommendations = async (req, res) => {
   }
 };
 
+/**
+ * POST /api/recommendations/seats
+ * Recommend optimal seats based on group size, user seat history, availability, and layout
+ */
+const getSeatRecommendations = async (req, res) => {
+  try {
+    const {
+      userId = "guest",
+      showId = "",
+      groupSize = 2,
+      companionType = "auto",
+      aliases = "",
+      deviceIds = [],
+      bookedSeats: clientBookedSeats = [],
+    } = req.body || {};
+
+    let authoritativeBookedSeats = Array.isArray(clientBookedSeats)
+      ? [...clientBookedSeats]
+      : [];
+
+    if (showId) {
+      let show = null;
+      if (mongoose.connection.readyState === 1) {
+        const isObjectId = mongoose.isValidObjectId(showId);
+        show = isObjectId
+          ? await Show.findById(showId).lean()
+          : await Show.findOne({ _id: showId }).lean();
+      }
+      if (!show) {
+        show = localStore.getShowById(showId);
+      }
+      if (show && Array.isArray(show.bookedSeats)) {
+        authoritativeBookedSeats = Array.from(
+          new Set([...authoritativeBookedSeats, ...show.bookedSeats])
+        );
+      }
+    }
+
+    const idSet = await collectUserIds(userId, aliases);
+    const userBookings = await loadUserBookings(idSet, deviceIds);
+
+    const recommendation = recommendSeats({
+      bookedSeats: authoritativeBookedSeats,
+      groupSize,
+      companionType,
+      userBookings,
+    });
+
+    return res.status(200).json({
+      success: true,
+      showId: showId || null,
+      ...recommendation,
+    });
+  } catch (error) {
+    console.error("Error in getSeatRecommendations:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error while generating seat recommendations",
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   getRecommendations,
+  getSeatRecommendations,
 };

@@ -6,6 +6,10 @@ import { syncUser } from "../../services/api";
 
 const CustomModal = () => {
   const [isOpen, setIsOpen] = useState(false);
+  const [showEmailForm, setShowEmailForm] = useState(false);
+  const [emailInput, setEmailInput] = useState("");
+  const [nameInput, setNameInput] = useState("");
+  const [emailError, setEmailError] = useState("");
 
   const navigate = useNavigate();
 
@@ -24,6 +28,36 @@ const CustomModal = () => {
   const handleSignOut = () => {
     localStorage.removeItem("user");
     closeModal();
+    window.location.reload();
+  };
+
+  const handleCustomEmailLogin = async (e) => {
+    e.preventDefault();
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      setEmailError("Please enter a valid email address.");
+      return;
+    }
+    const cleanName = nameInput.trim() || cleanEmail.split("@")[0];
+    const emailUser = {
+      googleId: cleanEmail,
+      name: cleanName,
+      given_name: cleanName.split(" ")[0],
+      email: cleanEmail,
+    };
+    localStorage.setItem("user", JSON.stringify(emailUser));
+    try {
+      const syncResult = await syncUser(emailUser);
+      if (syncResult && syncResult.user) {
+        emailUser._id = syncResult.user._id;
+        emailUser.preferredGenres = syncResult.user.preferredGenres;
+        localStorage.setItem("user", JSON.stringify(emailUser));
+      }
+    } catch (err) {
+      console.warn("Backend user sync notice:", err);
+    }
+    closeModal();
+    navigate("/");
     window.location.reload();
   };
 
@@ -254,19 +288,60 @@ const CustomModal = () => {
                     </button>
 
                     {/* Continue with Email */}
-                    <button
-                      onClick={handleEmailDemoLogin}
-                      className="border border-gray-300 hover:bg-gray-200 text-gray-800 py-2 px-4 rounded-full w-full mb-4 flex items-center justify-center"
-                    >
-                      <span className="mr-2">
-                        <img
-                          src="https://in.bmscdn.com/webin/common/icons/email.svg"
-                          alt="Email Logo"
-                          className="w-6 h-6"
+                    {!showEmailForm ? (
+                      <button
+                        onClick={() => setShowEmailForm(true)}
+                        className="border border-gray-300 hover:bg-gray-200 text-gray-800 py-2 px-4 rounded-full w-full mb-4 flex items-center justify-center"
+                      >
+                        <span className="mr-2">
+                          <img
+                            src="https://in.bmscdn.com/webin/common/icons/email.svg"
+                            alt="Email Logo"
+                            className="w-6 h-6"
+                          />
+                        </span>
+                        Continue with Email
+                      </button>
+                    ) : (
+                      <form onSubmit={handleCustomEmailLogin} className="w-full mb-4 space-y-2 text-left bg-gray-50 p-3 rounded-xl border">
+                        <input
+                          type="text"
+                          value={nameInput}
+                          onChange={(e) => setNameInput(e.target.value)}
+                          placeholder="Your Name"
+                          className="w-full text-sm px-3 py-2 border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-red-400"
                         />
-                      </span>
-                      Continue with Email (Quick Demo)
-                    </button>
+                        <input
+                          type="email"
+                          value={emailInput}
+                          onChange={(e) => {
+                            setEmailInput(e.target.value);
+                            setEmailError("");
+                          }}
+                          placeholder="your.email@gmail.com"
+                          required
+                          className="w-full text-sm px-3 py-2 border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-red-400"
+                        />
+                        {emailError && (
+                          <p className="text-xs text-red-600">{emailError}</p>
+                        )}
+                        <div className="flex gap-2">
+                          <button
+                            type="submit"
+                            className="flex-1 bg-red-600 hover:bg-red-700 text-white text-sm font-semibold py-2 rounded-lg transition-colors"
+                          >
+                            Sign In
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowEmailForm(false)}
+                            className="px-3 py-2 text-xs text-gray-600 border rounded-lg hover:bg-gray-100"
+                          >
+                            Back
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </>
                 )}
 

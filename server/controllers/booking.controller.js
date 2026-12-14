@@ -6,6 +6,52 @@ const { inMemoryUsers } = require("./user.controller");
 const { inMemoryFoodOrders } = require("./food.controller");
 const { releaseSeatsFromShow } = require("./show.controller");
 const localStore = require("../data/localStore");
+const {
+  formatLocalDate,
+  isShowInFuture,
+  isShowCompleted,
+} = require("../utils/showTimeUtils");
+const {
+  sendBookingConfirmationEmail,
+  sendBookingCancellationEmail,
+} = require("../utils/emailService");
+
+/**
+ * Resolve recipient email & display name for Nodemailer notifications
+ */
+const resolveRecipientForUser = async (userId, fallbackEmail = "", fallbackName = "") => {
+  let email = fallbackEmail || "";
+  let name = fallbackName || "";
+
+  if (mongoose.connection.readyState === 1) {
+    try {
+      const isObjectId = mongoose.isValidObjectId(userId);
+      const user = await User.findOne({
+        $or: [
+          { googleId: String(userId) },
+          ...(isObjectId ? [{ _id: userId }] : []),
+          ...(email ? [{ email }] : []),
+        ],
+      });
+      if (user) {
+        email = email || user.email || "";
+        name = name || user.name || "";
+      }
+    } catch (e) {}
+  } else {
+    const user = localStore.getUserRecord(String(userId));
+    if (user) {
+      email = email || user.email || "";
+      name = name || user.name || "";
+    }
+  }
+
+  if (!email && typeof userId === "string" && userId.includes("@")) {
+    email = userId;
+  }
+
+  return { email, name: name || "Movie Buff" };
+};
 
 /**
  * Helper to normalize genres into an array of strings
@@ -50,6 +96,12 @@ const createBooking = async (req, res) => {
       showtime,
       seats,
       totalAmount,
+      originalAmount,
+      promoCode,
+      discountAmount,
+      userEmail,
+      userName,
+      foodOrder,
     } = req.body;
 
     const resolvedTitle = movieTitle || title;
@@ -65,10 +117,22 @@ const createBooking = async (req, res) => {
     const cleanSeats = Array.isArray(seats) && seats.length > 0 ? seats : ["A1"];
     const resolvedTheatre = theatre || "PVR Cinemas: Forum Mall";
     const resolvedTime = time || showtime || "07:30 PM";
-    const resolvedDate = date || new Date().toISOString().split("T")[0];
+    const resolvedDate = date || formatLocalDate();
     const resolvedPoster = posterPath || "";
     const resolvedTotal = Number(totalAmount) || 0;
+    const resolvedDiscount = Math.max(0, Number(discountAmount) || 0);
+    const resolvedOriginal = Number(originalAmount) || resolvedTotal + resolvedDiscount;
+    const resolvedPromo = promoCode ? String(promoCode).trim().toUpperCase() : "";
     const resolvedShowId = showId || "";
+    const recipient = await resolveRecipientForUser(userId, userEmail, userName);
+
+    const todayStr = formatLocalDate();
+    if (resolvedDate < todayStr || (resolvedShowId && !isShowInFuture(resolvedDate, resolvedTime))) {
+      return res.status(400).json({
+        success: false,
+        message: "Booking closed: Tickets can only be booked for future dates and upcoming showtimes.",
+      });
+    }
 
     if (mongoose.connection.readyState === 1) {
       const booking = await Booking.create({
@@ -84,6 +148,10 @@ const createBooking = async (req, res) => {
         showtime: resolvedTime,
         seats: cleanSeats,
         totalAmount: resolvedTotal,
+        originalAmount: resolvedOriginal,
+        promoCode: resolvedPromo,
+        discountAmount: resolvedDiscount,
+        userEmail: recipient.email,
         status: "CONFIRMED",
         bookedAt: new Date(),
       });
@@ -109,10 +177,18 @@ const createBooking = async (req, res) => {
         console.warn("Could not update user preferredGenres:", userUpdateErr.message);
       }
 
+      const emailStatus = await sendBookingConfirmationEmail({
+        to: recipient.email,
+        userName: recipient.name,
+        booking,
+        foodOrder,
+      });
+
       return res.status(201).json({
         success: true,
         message: "Booking saved successfully",
         booking,
+        emailStatus,
       });
     } else {
       // In-memory fallback persisted to disk
@@ -130,6 +206,10 @@ const createBooking = async (req, res) => {
         showtime: resolvedTime,
         seats: cleanSeats,
         totalAmount: resolvedTotal,
+        originalAmount: resolvedOriginal,
+        promoCode: resolvedPromo,
+        discountAmount: resolvedDiscount,
+        userEmail: recipient.email,
         status: "CONFIRMED",
         bookedAt: new Date(),
       };
@@ -144,10 +224,18 @@ const createBooking = async (req, res) => {
         localStore.save();
       }
 
+      const emailStatus = await sendBookingConfirmationEmail({
+        to: recipient.email,
+        userName: recipient.name,
+        booking,
+        foodOrder,
+      });
+
       return res.status(201).json({
         success: true,
         message: "Booking saved successfully (persisted to disk)",
         booking,
+        emailStatus,
       });
     }
   } catch (error) {
@@ -201,14 +289,9 @@ const getBookingsByUser = async (req, res) => {
         userIdentifiers.push("guest", "guest_user");
       }
 
-      const orConditions = [
-        { userId: { $in: Array.from(new Set(userIdentifiers)) } },
-      ];
-      if (deviceIdList.length > 0) {
-        orConditions.push({ _id: { $in: deviceIdList } });
-      }
-
-      const bookings = await Booking.find({ $or: orConditions })
+      const bookings = await Booking.find({
+        userId: { $in: Array.from(new Set(userIdentifiers)) },
+      })
         .sort({ bookedAt: -1 })
         .lean();
 
@@ -223,10 +306,22 @@ const getBookingsByUser = async (req, res) => {
         foodOrdersByBookingId.set(String(fo.bookingId), fo);
       });
 
-      const enrichedBookings = bookings.map((b) => ({
-        ...b,
-        foodOrder: foodOrdersByBookingId.get(String(b._id)) || null,
-      }));
+      const enrichedBookings = bookings.map((b) => {
+        const expired =
+          b.status !== "CANCELLED" &&
+          isShowCompleted(b.date, b.time || b.showtime);
+        return {
+          ...b,
+          isExpired: expired,
+          effectiveStatus:
+            b.status === "CANCELLED"
+              ? "CANCELLED"
+              : expired
+              ? "EXPIRED"
+              : "CONFIRMED",
+          foodOrder: foodOrdersByBookingId.get(String(b._id)) || null,
+        };
+      });
 
       return res.status(200).json({
         success: true,
@@ -247,16 +342,24 @@ const getBookingsByUser = async (req, res) => {
         if (user.email) idSet.add(String(user.email));
       }
 
-      const deviceSet = new Set(deviceIdList);
-
       const bookings = localStore.bookings
-        .filter((b) => idSet.has(String(b.userId)) || deviceSet.has(String(b._id)))
+        .filter((b) => idSet.has(String(b.userId)))
         .map((b) => {
           const fo = (localStore.foodOrders || []).find(
             (f) => String(f.bookingId) === String(b._id)
           ) || null;
+          const expired =
+            b.status !== "CANCELLED" &&
+            isShowCompleted(b.date, b.time || b.showtime);
           return {
             ...b,
+            isExpired: expired,
+            effectiveStatus:
+              b.status === "CANCELLED"
+                ? "CANCELLED"
+                : expired
+                ? "EXPIRED"
+                : "CONFIRMED",
             foodOrder: fo,
           };
         });
@@ -314,6 +417,14 @@ const cancelBooking = async (req, res) => {
         });
       }
 
+      if (isShowCompleted(booking.date, booking.time || booking.showtime)) {
+        return res.status(400).json({
+          success: false,
+          message: "Booking expired: This showtime has already concluded and cannot be cancelled.",
+          booking,
+        });
+      }
+
       // 1. Release the booked seats on the Show
       if (booking.showId && Array.isArray(booking.seats) && booking.seats.length > 0) {
         await releaseSeatsFromShow(booking.showId, booking.seats);
@@ -334,10 +445,21 @@ const cancelBooking = async (req, res) => {
         console.warn("Food order cancellation notice:", foErr);
       }
 
+      const recipient = await resolveRecipientForUser(
+        booking.userId,
+        booking.userEmail
+      );
+      const emailStatus = await sendBookingCancellationEmail({
+        to: recipient.email,
+        userName: recipient.name,
+        booking,
+      });
+
       return res.status(200).json({
         success: true,
         message: `Booking #BMS-${String(booking._id).slice(-8).toUpperCase()} cancelled successfully. Refund of ₹${booking.totalAmount} initiated.`,
         booking,
+        emailStatus,
       });
     } else {
       const booking = localStore.findBookingById(bookingId);
@@ -357,6 +479,14 @@ const cancelBooking = async (req, res) => {
         });
       }
 
+      if (isShowCompleted(booking.date, booking.time || booking.showtime)) {
+        return res.status(400).json({
+          success: false,
+          message: "Booking expired: This showtime has already concluded and cannot be cancelled.",
+          booking,
+        });
+      }
+
       // Release seats in-memory and on disk
       if (booking.showId && Array.isArray(booking.seats)) {
         await releaseSeatsFromShow(booking.showId, booking.seats);
@@ -367,10 +497,22 @@ const cancelBooking = async (req, res) => {
         cancelledAt: new Date(),
       });
 
+      const updatedBooking = localStore.findBookingById(bookingId);
+      const recipient = await resolveRecipientForUser(
+        updatedBooking?.userId || booking.userId,
+        updatedBooking?.userEmail || booking.userEmail
+      );
+      const emailStatus = await sendBookingCancellationEmail({
+        to: recipient.email,
+        userName: recipient.name,
+        booking: updatedBooking || booking,
+      });
+
       return res.status(200).json({
         success: true,
         message: `Booking cancelled successfully. Refund of ₹${booking.totalAmount || 0} initiated.`,
-        booking: localStore.findBookingById(bookingId),
+        booking: updatedBooking,
+        emailStatus,
       });
     }
   } catch (error) {
@@ -416,13 +558,18 @@ const checkActiveBooking = async (req, res) => {
         userIdentifiers.push("guest", "guest_user");
       }
 
-      const activeBooking = await Booking.findOne({
+      const candidateBookings = await Booking.find({
         userId: { $in: Array.from(new Set(userIdentifiers)) },
         movieId: String(movieId),
         status: { $ne: "CANCELLED" },
       })
         .sort({ bookedAt: -1 })
         .lean();
+
+      const activeBooking =
+        candidateBookings.find((b) =>
+          isShowInFuture(b.date, b.time || b.showtime)
+        ) || null;
 
       return res.status(200).json({
         success: true,
@@ -446,7 +593,8 @@ const checkActiveBooking = async (req, res) => {
         (b) =>
           idSet.has(String(b.userId)) &&
           String(b.movieId) === String(movieId) &&
-          b.status !== "CANCELLED"
+          b.status !== "CANCELLED" &&
+          isShowInFuture(b.date, b.time || b.showtime)
       );
 
       return res.status(200).json({
