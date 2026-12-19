@@ -34,6 +34,8 @@ const MovieReviews = ({ movieId, movieTitle }) => {
 
   useEffect(() => {
     loadReviews();
+    window.addEventListener("focus", loadReviews);
+    return () => window.removeEventListener("focus", loadReviews);
   }, [loadReviews]);
 
   const handleSubmit = async (e) => {
@@ -72,7 +74,7 @@ const MovieReviews = ({ movieId, movieTitle }) => {
   };
 
   return (
-    <div className="my-8">
+    <div id="reviews" className="my-8 scroll-mt-20">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-3">
           <h2 className="text-gray-800 font-bold text-2xl flex items-center gap-2">

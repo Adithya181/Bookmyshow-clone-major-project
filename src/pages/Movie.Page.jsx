@@ -57,8 +57,12 @@ const MoviePage = () => {
     };
 
     setTimeout(() => {
-      window.scrollTo(0, 0);
-    }, 200);
+      if (window.location.hash === "#reviews") {
+        document.getElementById("reviews")?.scrollIntoView({ behavior: "smooth" });
+      } else {
+        window.scrollTo(0, 0);
+      }
+    }, 300);
 
     fetchData();
   }, [id, setMovie]);

@@ -493,9 +493,17 @@ const MyBookingsPage = () => {
                             ))}
                           </div>
                           {isExpired && (
-                            <p className="mt-2.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium">
-                              ⏳ Showtime completed on {booking.date} ({booking.time || booking.showtime}). This ticket has expired and is kept for your watch history.
-                            </p>
+                            <div className="mt-2.5 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 font-medium flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                ⏳ Showtime completed on {booking.date} ({booking.time || booking.showtime}). This ticket has expired and is kept for your watch history.
+                              </span>
+                              <Link
+                                to={`/movie/${booking.movieId}#reviews`}
+                                className="inline-flex items-center gap-1 bg-amber-600 hover:bg-amber-700 text-white font-bold px-2.5 py-1 rounded-md text-[11px] transition-colors shrink-0"
+                              >
+                                ⭐ Rate &amp; Review
+                              </Link>
+                            </div>
                           )}
                         </div>
                       </div>
