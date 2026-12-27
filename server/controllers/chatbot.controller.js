@@ -1,4 +1,5 @@
 const localStore = require("../data/localStore");
+const { isShowInFuture } = require("../utils/showTimeUtils");
 
 /**
  * Standard TMDB Genre Mapping
@@ -170,7 +171,8 @@ const fetchLiveTMDB = async () => {
   const apiKey = process.env.TMDB_API_KEY || "3e0fc37a44e1901689f3c715146fea83";
   try {
     const res = await fetch(
-      `https://api.themoviedb.org/3/movie/now_playing?api_key=${apiKey}&language=en-US&page=1`
+      `https://api.themoviedb.org/3/movie/now_playing?api_key=${apiKey}&language=en-US&page=1`,
+      { signal: AbortSignal.timeout(3000) }
     );
     if (!res.ok) return [];
     const data = await res.json();
@@ -193,7 +195,11 @@ const fetchLiveTMDB = async () => {
 /**
  * CineBot NLP & Recommendation Intelligence Engine
  */
-const generateBotResponse = async (userPrompt, userId = "") => {
+const generateBotResponse = async (
+  userPrompt,
+  userId = "",
+  conversationHistory = []
+) => {
   const query = (userPrompt || "").trim().toLowerCase();
 
   // 1. Gather User Context (Past bookings & genres)
@@ -219,17 +225,15 @@ const generateBotResponse = async (userPrompt, userId = "") => {
   });
   const allMovies = Array.from(allMoviesMap.values());
 
-  // 3. Optional Gemini API Integration if key is configured
-  const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (geminiKey) {
-    try {
-      const geminiResponse = await callGeminiAPI(geminiKey, userPrompt, allMovies, userBookings);
-      if (geminiResponse && geminiResponse.reply) {
-        return geminiResponse;
-      }
-    } catch (geminiErr) {
-      console.warn("[Chatbot] Gemini call error, falling back to built-in NLP engine:", geminiErr.message);
-    }
+  // 3. Optional Multi-Turn LLM Integration (Gemini / OpenAI) with automatic rule-based fallback
+  const llmResponse = await tryLLMProviders({
+    userPrompt,
+    conversationHistory,
+    allMovies,
+    userBookings,
+  });
+  if (llmResponse && llmResponse.reply) {
+    return llmResponse;
   }
 
   // 4. Built-in Smart Intent & Genre Resolution Engine
@@ -488,65 +492,343 @@ const generateBotResponse = async (userPrompt, userId = "") => {
       "⚡ Fast-paced action thrillers",
       "💑 Romantic movies for date night",
     ],
+    engine: "rule-based",
   };
 };
 
 /**
- * Helper to call Gemini 1.5 Flash API when API key is provided
+ * Summarize upcoming shows (theatres, screen formats, prices, times) for LLM context
  */
-const callGeminiAPI = async (apiKey, userPrompt, allMovies, userBookings) => {
+const buildShowtimeSummary = () => {
+  const now = new Date();
+  const futureShows = (localStore.shows || []).filter((s) =>
+    isShowInFuture(s.date, s.time, now)
+  );
+
+  if (futureShows.length === 0) {
+    return "Theatres: PVR Forum Mall (IMAX Laser 2D ₹420, Dolby Atmos ₹280), INOX Garuda Mall (Dolby 7.1 ₹240, Insignia Luxe ₹380), Cinepolis Royal Meenakshi (Macro XE 3D ₹300, Dolby 7.1 ₹220), PVR Superplex Phoenix (4DX 3D ₹450, Dolby Atmos ₹270), Miraj Cinemas (₹210), Gopalan Cinemas (₹190).";
+  }
+
+  // Group unique (movieTitle, theatre, screen, price) with sample upcoming times
+  const grouped = new Map();
+  for (const s of futureShows) {
+    const key = `${s.movieTitle}|${s.theatre}|${s.screen}|${s.price}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        movieTitle: s.movieTitle,
+        theatre: s.theatre,
+        screen: s.screen,
+        price: s.price,
+        times: new Set(),
+      });
+    }
+    const entry = grouped.get(key);
+    if (entry.times.size < 3) {
+      entry.times.add(`${s.date} ${s.time}`);
+    }
+    if (grouped.size >= 24) break;
+  }
+
+  return Array.from(grouped.values())
+    .map(
+      (g) =>
+        `- ${g.movieTitle} @ ${g.theatre} [${g.screen}] ₹${g.price}/seat (${Array.from(
+          g.times
+        ).join(", ")})`
+    )
+    .join("\n");
+};
+
+/**
+ * Build shared system prompt for Gemini & OpenAI
+ */
+const buildSystemInstruction = (allMovies, userBookings) => {
   const movieList = allMovies
-    .map((m) => `- ${m.title} (ID: ${m.id}, Genres: ${m.genres.join(", ")}, Rating: ${m.vote_average}/10)`)
+    .slice(0, 20)
+    .map(
+      (m) =>
+        `- ID:${m.id} | "${m.title}" | Genres: ${(m.genres || []).join(", ")} | Rating: ${m.vote_average}/10`
+    )
     .join("\n");
 
   const bookingsText =
     userBookings.length > 0
-      ? userBookings.map((b) => `${b.movieTitle} (${b.theatre}, ${b.date})`).join("; ")
+      ? userBookings
+          .slice(0, 5)
+          .map((b) => `${b.movieTitle} (${b.theatre}, ${b.date} ${b.time || ""})`)
+          .join("; ")
       : "No bookings yet.";
 
-  const systemInstruction = `You are CineBot, an enthusiastic, knowledgeable AI movie recommendation assistant for BookMyShow.
-Your goal is to recommend movies currently in theatres from this exact list:
+  const showtimeSummary = buildShowtimeSummary();
+
+  return `You are CineBot, a warm, knowledgeable AI movie concierge for BookMyShow Clone.
+
+Available Movies:
 ${movieList}
+
+Sample Upcoming Showtimes & Ticket Pricing:
+${showtimeSummary}
+
+Snacks & Promos:
+- Snacks: Salted/Cheese/Caramel Popcorn (₹160–₹330), Cheese/Salsa Nachos (₹190–₹220), Hot Dog (₹200), Cold Coffee (₹150), Movie Buff Combo (₹430).
+- Promos: BMS50 (₹50 off min ₹300 tickets), MOVIE20 (20% off tickets up to ₹150), SNACK30 (30% off snacks up to ₹100), WEEKEND100 (₹100 off total ≥ ₹600).
 
 User Booking History: ${bookingsText}
 
-Guidelines:
-1. Be warm, engaging, and film-savvy (use cinema emojis like 🎬, 🍿, ⭐, 🎟️).
-2. When recommending movies, explicitly name the titles from the list so the user can book them.
-3. Keep responses concise (under 120 words), well-formatted with markdown bullet points.
-4. Always invite the user to pick their seats or ask for snack pairings.`;
+Respond ONLY with valid JSON matching this schema:
+{
+  "reply": "Concise markdown reply (under 140 words) with cinema emojis and bullet points where helpful. Respect budget, format (IMAX/4DX/Dolby), and seat count constraints.",
+  "matchedMovieIds": [number],
+  "suggestedPrompts": ["3 short follow-up prompts with emojis"],
+  "bookingIntent": null or { "movieId": number, "movieTitle": "string", "seatCount": number, "format": "string", "maxBudget": number|null }
+}`;
+};
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
+/**
+ * Normalize raw LLM JSON output into CineBot's response shape
+ */
+const parseLLMJsonResponse = (rawText, allMovies, engineName) => {
+  if (!rawText || typeof rawText !== "string") return null;
 
-  const res = await fetch(endpoint, {
+  let parsed = null;
+  try {
+    const cleaned = rawText
+      .trim()
+      .replace(/^```json\s*/i, "")
+      .replace(/^```\s*/i, "")
+      .replace(/```$/i, "")
+      .trim();
+    parsed = JSON.parse(cleaned);
+  } catch (e) {
+    // Fallback if model returned plain text instead of JSON
+    const matchedMovies = allMovies.filter((m) =>
+      rawText.toLowerCase().includes(m.title.toLowerCase())
+    );
+    return {
+      reply: rawText.trim(),
+      recommendedMovies:
+        matchedMovies.length > 0 ? matchedMovies.slice(0, 4) : allMovies.slice(0, 3),
+      suggestedPrompts: [
+        "🎟️ How do I select seats?",
+        "🍿 Recommend snacks for my movie",
+        "🔥 Show other trending movies",
+      ],
+      bookingIntent: null,
+      engine: engineName,
+    };
+  }
+
+  const reply = String(parsed.reply || "").trim();
+  if (!reply) return null;
+
+  const idSet = new Set(
+    Array.isArray(parsed.matchedMovieIds)
+      ? parsed.matchedMovieIds.map((id) => Number(id))
+      : []
+  );
+
+  let recommendedMovies = allMovies.filter((m) => idSet.has(Number(m.id)));
+  if (recommendedMovies.length === 0) {
+    recommendedMovies = allMovies.filter((m) =>
+      reply.toLowerCase().includes(m.title.toLowerCase())
+    );
+  }
+  if (recommendedMovies.length === 0) {
+    recommendedMovies = allMovies.slice(0, 3);
+  }
+
+  const suggestedPrompts =
+    Array.isArray(parsed.suggestedPrompts) && parsed.suggestedPrompts.length > 0
+      ? parsed.suggestedPrompts.slice(0, 4).map(String)
+      : [
+          "🎟️ Show IMAX timings",
+          "🍿 Add popcorn & combos",
+          "🔥 What else is trending?",
+        ];
+
+  const bookingIntent =
+    parsed.bookingIntent && parsed.bookingIntent.movieId
+      ? {
+          movieId: Number(parsed.bookingIntent.movieId),
+          movieTitle: String(parsed.bookingIntent.movieTitle || ""),
+          seatCount: Number(parsed.bookingIntent.seatCount) || 2,
+          format: String(parsed.bookingIntent.format || ""),
+          maxBudget: parsed.bookingIntent.maxBudget
+            ? Number(parsed.bookingIntent.maxBudget)
+            : null,
+        }
+      : null;
+
+  return {
+    reply,
+    recommendedMovies: recommendedMovies.slice(0, 4),
+    suggestedPrompts,
+    bookingIntent,
+    engine: engineName,
+  };
+};
+
+/**
+ * Call Google Gemini API with multi-turn conversationHistory
+ */
+const callGeminiAPI = async (
+  apiKey,
+  userPrompt,
+  conversationHistory,
+  allMovies,
+  userBookings
+) => {
+  const cleanKey = String(apiKey || "").trim();
+  const candidateModels = Array.from(
+    new Set(
+      [
+        process.env.GEMINI_MODEL,
+        "gemini-flash-latest",
+        "gemini-3-flash-preview",
+        "gemini-3.5-flash-lite",
+      ].filter(Boolean)
+    )
+  );
+  const systemInstruction = buildSystemInstruction(allMovies, userBookings);
+
+  const historyTurns = (Array.isArray(conversationHistory) ? conversationHistory : [])
+    .slice(-8)
+    .filter((m) => m && m.content)
+    .map((m) => ({
+      role: m.role === "assistant" || m.role === "model" ? "model" : "user",
+      parts: [{ text: String(m.content) }],
+    }));
+
+  const contents = [
+    ...historyTurns,
+    { role: "user", parts: [{ text: String(userPrompt) }] },
+  ];
+
+  let lastStatus = null;
+  for (const model of candidateModels) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+      cleanKey
+    )}`;
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(20000),
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents,
+        generationConfig: {
+          temperature: 0.6,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+
+    if (res.status === 404) {
+      lastStatus = 404;
+      continue;
+    }
+
+    if (!res.ok) {
+      throw new Error(`Gemini API returned status ${res.status}`);
+    }
+
+    const data = await res.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    return parseLLMJsonResponse(rawText, allMovies, "gemini");
+  }
+
+  throw new Error(`Gemini API returned status ${lastStatus || 404}`);
+};
+
+/**
+ * Call OpenAI Chat Completions API with multi-turn conversationHistory
+ */
+const callOpenAIAPI = async (
+  apiKey,
+  userPrompt,
+  conversationHistory,
+  allMovies,
+  userBookings
+) => {
+  const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  const systemInstruction = buildSystemInstruction(allMovies, userBookings);
+
+  const historyMessages = (Array.isArray(conversationHistory) ? conversationHistory : [])
+    .slice(-8)
+    .filter((m) => m && m.content)
+    .map((m) => ({
+      role: m.role === "assistant" ? "assistant" : "user",
+      content: String(m.content),
+    }));
+
+  const messages = [
+    { role: "system", content: systemInstruction },
+    ...historyMessages,
+    { role: "user", content: String(userPrompt) },
+  ];
+
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    signal: AbortSignal.timeout(20000),
     body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: `${systemInstruction}\n\nUser Question: ${userPrompt}` }] }],
+      model,
+      messages,
+      temperature: 0.6,
+      response_format: { type: "json_object" },
     }),
   });
 
   if (!res.ok) {
-    throw new Error(`Gemini API returned status ${res.status}`);
+    throw new Error(`OpenAI API returned status ${res.status}`);
   }
 
   const data = await res.json();
-  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  const rawText = data?.choices?.[0]?.message?.content || "";
+  return parseLLMJsonResponse(rawText, allMovies, "openai");
+};
 
-  // Extract matched movies from rawText
-  const matchedMovies = allMovies.filter((m) =>
-    rawText.toLowerCase().includes(m.title.toLowerCase())
-  );
+/**
+ * Try configured LLM providers (Gemini / OpenAI) in priority order, returning null on failure
+ */
+const tryLLMProviders = async ({
+  userPrompt,
+  conversationHistory,
+  allMovies,
+  userBookings,
+}) => {
+  const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  const openaiKey = process.env.OPENAI_API_KEY;
+  const preferred = (process.env.LLM_PROVIDER || "").trim().toLowerCase();
 
-  return {
-    reply: rawText,
-    recommendedMovies: matchedMovies.length > 0 ? matchedMovies.slice(0, 4) : allMovies.slice(0, 3),
-    suggestedPrompts: [
-      "🎟️ How do I select seats?",
-      "🍿 Recommend snacks for my movie",
-      "🔥 Show other trending movies",
-    ],
-  };
+  const providers = [];
+  if (preferred === "openai") {
+    if (openaiKey) providers.push({ name: "openai", fn: () => callOpenAIAPI(openaiKey, userPrompt, conversationHistory, allMovies, userBookings) });
+    if (geminiKey) providers.push({ name: "gemini", fn: () => callGeminiAPI(geminiKey, userPrompt, conversationHistory, allMovies, userBookings) });
+  } else {
+    if (geminiKey) providers.push({ name: "gemini", fn: () => callGeminiAPI(geminiKey, userPrompt, conversationHistory, allMovies, userBookings) });
+    if (openaiKey) providers.push({ name: "openai", fn: () => callOpenAIAPI(openaiKey, userPrompt, conversationHistory, allMovies, userBookings) });
+  }
+
+  for (const provider of providers) {
+    try {
+      const result = await provider.fn();
+      if (result && result.reply) {
+        return result;
+      }
+    } catch (err) {
+      console.warn(
+        `[Chatbot] ${provider.name} call failed, trying fallback:`,
+        err.message
+      );
+    }
+  }
+
+  return null;
 };
 
 /**
@@ -564,13 +846,19 @@ const handleChatMessage = async (req, res) => {
       });
     }
 
-    const botResponse = await generateBotResponse(message, userId);
+    const botResponse = await generateBotResponse(
+      message,
+      userId,
+      conversationHistory
+    );
 
     return res.status(200).json({
       success: true,
       reply: botResponse.reply,
       recommendedMovies: botResponse.recommendedMovies || [],
       suggestedPrompts: botResponse.suggestedPrompts || [],
+      bookingIntent: botResponse.bookingIntent || null,
+      engine: botResponse.engine || "rule-based",
       timestamp: new Date().toISOString(),
     });
   } catch (error) {

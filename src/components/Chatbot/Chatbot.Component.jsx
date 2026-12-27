@@ -144,6 +144,8 @@ const Chatbot = () => {
           "I found some great movie choices matching your request! Check them out below.",
         recommendedMovies: res?.recommendedMovies || [],
         suggestedPrompts: res?.suggestedPrompts || [],
+        bookingIntent: res?.bookingIntent || null,
+        engine: res?.engine || "rule-based",
         timestamp: new Date(),
       };
 
@@ -287,6 +289,11 @@ const Chatbot = () => {
                   {msg.sender === "bot" && (
                     <div className="flex items-center gap-1.5 mb-1 text-[11px] text-gray-500 font-semibold">
                       <FaRobot className="text-red-600 text-xs" /> CineBot
+                      {msg.engine && msg.engine !== "rule-based" && (
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.2 rounded bg-purple-100 text-purple-700">
+                          {msg.engine}
+                        </span>
+                      )}
                     </div>
                   )}
 
@@ -299,6 +306,21 @@ const Chatbot = () => {
                     }`}
                   >
                     <div className="space-y-1">{renderFormattedText(msg.text)}</div>
+
+                    {/* Quick Booking Intent CTA */}
+                    {msg.bookingIntent && msg.bookingIntent.movieId && (
+                      <button
+                        type="button"
+                        onClick={() => handleMovieClick(msg.bookingIntent.movieId)}
+                        className="mt-2.5 w-full flex items-center justify-center gap-1.5 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white text-[11px] font-bold py-2 px-3 rounded-xl transition-all cursor-pointer shadow-xs"
+                      >
+                        <FaTicketAlt className="text-[10px]" />
+                        Book {msg.bookingIntent.seatCount || 2}
+                        {msg.bookingIntent.format ? ` ${msg.bookingIntent.format}` : ""} Ticket
+                        {(msg.bookingIntent.seatCount || 2) > 1 ? "s" : ""} for{" "}
+                        {msg.bookingIntent.movieTitle || "Movie"} →
+                      </button>
+                    )}
 
                     {/* Interactive Recommended Movie Cards */}
                     {msg.recommendedMovies && msg.recommendedMovies.length > 0 && (
