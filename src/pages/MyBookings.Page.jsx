@@ -91,6 +91,8 @@ const MyBookingsPage = () => {
           `Booking cancelled! Seats ${cancellingBooking.seats?.join(
             ", "
           )} released and ₹${cancellingBooking.totalAmount} refund initiated.`,
+        emailPreviewUrl: res?.emailStatus?.previewUrl || null,
+        emailTo: res?.emailStatus?.to || null,
       });
 
       setCancellingBooking(null);
@@ -165,9 +167,19 @@ const MyBookingsPage = () => {
                 : "bg-red-50 border border-red-200 text-red-800"
             }`}
           >
-            <div className="flex items-center gap-2.5 text-xs font-semibold">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold">
               <span>{feedback.type === "success" ? "✓" : "⚠️"}</span>
               <span>{feedback.message}</span>
+              {feedback.emailPreviewUrl && (
+                <a
+                  href={feedback.emailPreviewUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline font-bold text-blue-700 hover:text-blue-900"
+                >
+                  View Cancellation Email ({feedback.emailTo}) ↗
+                </a>
+              )}
             </div>
             <button
               onClick={() => setFeedback(null)}

@@ -289,9 +289,17 @@ const getBookingsByUser = async (req, res) => {
         userIdentifiers.push("guest", "guest_user");
       }
 
-      const bookings = await Booking.find({
-        userId: { $in: Array.from(new Set(userIdentifiers)) },
-      })
+      const queryOr = [
+        { userId: { $in: Array.from(new Set(userIdentifiers)) } },
+      ];
+      const objectDeviceIds = deviceIdList.filter((id) =>
+        mongoose.isValidObjectId(id)
+      );
+      if (objectDeviceIds.length > 0) {
+        queryOr.push({ _id: { $in: objectDeviceIds } });
+      }
+
+      const bookings = await Booking.find({ $or: queryOr })
         .sort({ bookedAt: -1 })
         .lean();
 
@@ -342,8 +350,13 @@ const getBookingsByUser = async (req, res) => {
         if (user.email) idSet.add(String(user.email));
       }
 
+      const deviceIdSet = new Set(deviceIdList);
+
       const bookings = localStore.bookings
-        .filter((b) => idSet.has(String(b.userId)))
+        .filter(
+          (b) =>
+            idSet.has(String(b.userId)) || deviceIdSet.has(String(b._id))
+        )
         .map((b) => {
           const fo = (localStore.foodOrders || []).find(
             (f) => String(f.bookingId) === String(b._id)

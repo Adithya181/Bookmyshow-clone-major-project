@@ -17,10 +17,6 @@ const iconStyle = {
   transition: "transform 0.3s ease-in-out",
 };
 
-const hoveredStyle = {
-  transform: "scale(1.2)",
-};
-
 const Footer = () => {
   return (
     <div className="bg-gray-800 text-white py-8 lg:pl-16 px-6">

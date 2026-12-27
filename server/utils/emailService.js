@@ -49,12 +49,31 @@ const getTransporter = async () => {
     cachedMode = "ethereal";
     return { transporter: cachedTransporter, mode: cachedMode };
   } catch (etherealErr) {
-    // Safe local/offline fallback transport
-    cachedTransporter = nodemailer.createTransport({
+    // Do NOT permanently cache preview fallback so transient network issues recover automatically
+    const previewTransporter = nodemailer.createTransport({
       jsonTransport: true,
     });
-    cachedMode = "preview";
-    return { transporter: cachedTransporter, mode: cachedMode };
+    return { transporter: previewTransporter, mode: "preview" };
+  }
+};
+
+/**
+ * Send mail with automatic cache reset & single retry if a cached Ethereal account expires
+ */
+const sendWithRetry = async (mailOptions) => {
+  const { transporter, mode } = await getTransporter();
+  try {
+    const info = await transporter.sendMail(mailOptions);
+    return { info, mode };
+  } catch (err) {
+    if (mode === "ethereal") {
+      cachedTransporter = null;
+      cachedMode = "uninitialized";
+      const retry = await getTransporter();
+      const info = await retry.transporter.sendMail(mailOptions);
+      return { info, mode: retry.mode };
+    }
+    throw err;
   }
 };
 
@@ -79,7 +98,6 @@ const sendBookingConfirmationEmail = async ({
   }
 
   try {
-    const { transporter, mode } = await getTransporter();
     const ref = formatBookingRef(booking?._id);
     const seatsStr = Array.isArray(booking?.seats)
       ? booking.seats.join(", ")
@@ -122,7 +140,7 @@ const sendBookingConfirmationEmail = async ({
       </div>
     `;
 
-    const info = await transporter.sendMail({
+    const { info, mode } = await sendWithRetry({
       from: fromAddr,
       to,
       subject: `🎟️ Ticket Confirmed: ${booking?.movieTitle} (${ref})`,
@@ -167,7 +185,6 @@ const sendBookingCancellationEmail = async ({
   }
 
   try {
-    const { transporter, mode } = await getTransporter();
     const ref = formatBookingRef(booking?._id);
     const seatsStr = Array.isArray(booking?.seats)
       ? booking.seats.join(", ")
@@ -196,7 +213,7 @@ const sendBookingCancellationEmail = async ({
       </div>
     `;
 
-    const info = await transporter.sendMail({
+    const { info, mode } = await sendWithRetry({
       from: fromAddr,
       to,
       subject: `Cancellation Receipt: ${booking?.movieTitle} (${ref})`,

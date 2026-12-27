@@ -1,5 +1,3 @@
-import Footer from "../components/Footer/Footer.Component";
-
 // component
 import Navbar from "../components/Navbar/Navbar.Component";
 
