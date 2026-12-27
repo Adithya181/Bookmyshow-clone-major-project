@@ -10,6 +10,7 @@ import ErrorPage from "./pages/404";
 import Chatbot from "./components/Chatbot/Chatbot.Component";
 
 axios.defaults.baseURL = "https://api.themoviedb.org/3";
+axios.defaults.timeout = 4000;
 axios.defaults.params = {};
 axios.defaults.params["api_key"] = process.env.REACT_APP_API_KEY;
 

@@ -86,10 +86,16 @@ const normalizeGenre = (genreStr) => {
   return cleaned;
 };
 
+let tmdbCooldownUntil = 0;
+
 /**
- * Fetch movies from TMDB with graceful fallback if network/API key fails
+ * Fetch movies from TMDB with graceful fallback & short cooldown if TMDB is unreachable
  */
 const fetchFromTMDB = async (endpoint) => {
+  if (Date.now() < tmdbCooldownUntil) {
+    return [];
+  }
+
   const apiKey =
     process.env.TMDB_API_KEY || "3e0fc37a44e1901689f3c715146fea83";
   const url = `https://api.themoviedb.org/3${endpoint}${
@@ -97,14 +103,18 @@ const fetchFromTMDB = async (endpoint) => {
   }api_key=${apiKey}&language=en-US`;
 
   try {
-    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    const res = await fetch(url, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(2500),
+    });
     if (!res.ok) {
       throw new Error(`TMDB HTTP error ${res.status}: ${res.statusText}`);
     }
     const data = await res.json();
     return data.results || [];
   } catch (error) {
-    console.warn(`[TMDB Fetch Warning] Failed for ${endpoint}:`, error.message);
+    tmdbCooldownUntil = Date.now() + 2 * 60 * 1000; // 2-minute cooldown when TMDB is blocked/offline
+    console.warn(`[TMDB Fetch Warning] TMDB unreachable (${error.message}). Using local catalog for 2 min.`);
     return [];
   }
 };

@@ -8,8 +8,13 @@ const Poster = (props) => {
         <div className="h-40 md:h-80">
           <img
             src={`https://image.tmdb.org/t/p/original${props.poster_path}`}
-            alt="poster"
-            className="w-full h-full rounded-md"
+            alt={props.original_title || "poster"}
+            className="w-full h-full rounded-md object-cover bg-gray-800"
+            onError={(e) => {
+              e.currentTarget.onerror = null;
+              e.currentTarget.src =
+                "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=400&auto=format&fit=crop&q=60";
+            }}
           />
         </div>
         <h3
